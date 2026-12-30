@@ -1,0 +1,13 @@
+build/
+build-*/
+dist/
+release-stage/
+third_party/JUCE/
+cmake-build-*/
+.DS_Store
+*.user
+*.suo
+*.ncb
+*.sdf
+*.opensdf
+compile_commands.json

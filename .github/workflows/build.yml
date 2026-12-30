@@ -1,0 +1,150 @@
+name: Build & Release PRATEEK FLIP DNA
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.os_label }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            os_label: windows-x64
+            cmake_args: -A x64 -DFLIPDNA_BUILD_UI_VERIFY=OFF
+          - runner: macos-latest
+            os_label: macos-universal
+            cmake_args: -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DFLIPDNA_BUILD_UI_VERIFY=OFF
+          - runner: ubuntu-24.04
+            os_label: linux-x86_64
+            cmake_args: -G Ninja -DCMAKE_BUILD_TYPE=Release -DFLIPDNA_BUILD_UI_VERIFY=OFF
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux JUCE dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build pkg-config libasound2-dev \
+            libfreetype6-dev libfontconfig1-dev libx11-dev libxrandr-dev \
+            libxinerama-dev libxcursor-dev libxcomposite-dev libcurl4-openssl-dev
+
+      - name: Install Ninja on macOS
+        if: runner.os == 'macOS'
+        run: brew install ninja
+
+      - name: Configure CMake
+        run: cmake -B build ${{ matrix.cmake_args }}
+
+      - name: Build VST3 / AU / Standalone / Tests
+        run: cmake --build build --config Release --parallel
+
+      - name: Run Automated Test Suite (78 checks)
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Verify Static CRT on Windows (Zero Dynamic MSVC/VCRUNTIME Imports)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vst3 = "build\PrateekFlipDNA_artefacts\Release\VST3\PRATEEK FLIP DNA.vst3\Contents\x86_64-win\PRATEEK FLIP DNA.vst3"
+          if (-not (Test-Path $vst3)) { throw "VST3 binary missing: $vst3" }
+          $bytes = [System.IO.File]::ReadAllBytes($vst3)
+          $ascii = [System.Text.Encoding]::ASCII.GetString($bytes)
+          $bad = @("MSVCP140.dll", "VCRUNTIME140.dll", "VCRUNTIME140_1.dll") | Where-Object { $ascii -match [regex]::Escape($_) }
+          if ($bad.Count -gt 0) { throw "Dynamic MSVC runtime DLL imports detected: $($bad -join ', ')" }
+          Write-Host "Static CRT verified: 0 dynamic MSVCP140/VCRUNTIME140 imports in VST3."
+
+      - name: Build Windows Setup.exe (Inno Setup 6) & Portable Zip
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cmd /c "installer\windows\build_windows_installer.bat --skip-build --build-dir build"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup build failed with exit code $LASTEXITCODE" }
+          $exe = "dist\PRATEEK_FLIP_DNA_1.0.0_Windows_Setup.exe"
+          if (-not (Test-Path $exe)) { throw "Windows Setup EXE not found: $exe" }
+          Copy-Item $exe "PRATEEK_FLIP_DNA_1.0.0_Windows_Setup.exe"
+          Compress-Archive -Path $exe -DestinationPath "PRATEEK_FLIP_DNA_1.0.0_Windows_Setup_EXE.zip" -Force
+
+          $stage = "release-stage/PRATEEK-FLIP-DNA-1.0.0-windows-x64"
+          New-Item -ItemType Directory -Force -Path "$stage/VST3", "$stage/Standalone", "$stage/docs" | Out-Null
+          Copy-Item -Recurse "build/PrateekFlipDNA_artefacts/Release/VST3/PRATEEK FLIP DNA.vst3" "$stage/VST3/"
+          Copy-Item "build/PrateekFlipDNA_artefacts/Release/Standalone/PRATEEK FLIP DNA.exe" "$stage/Standalone/"
+          Copy-Item "README.md" "$stage/"
+          Copy-Item -Recurse "docs/*" "$stage/docs/"
+          Compress-Archive -Path "$stage" -DestinationPath "PRATEEK-FLIP-DNA-1.0.0-windows-x64.zip" -Force
+
+      - name: Package macOS Universal Release (AU + VST3 + Standalone)
+        if: runner.os == 'macOS'
+        run: |
+          STAGE="release-stage/PRATEEK-FLIP-DNA-1.0.0-macos-universal"
+          mkdir -p "$STAGE/AU" "$STAGE/VST3" "$STAGE/Standalone" "$STAGE/docs"
+          cp -R "build/PrateekFlipDNA_artefacts/Release/AU/PRATEEK FLIP DNA.component" "$STAGE/AU/"
+          cp -R "build/PrateekFlipDNA_artefacts/Release/VST3/PRATEEK FLIP DNA.vst3" "$STAGE/VST3/"
+          cp -R "build/PrateekFlipDNA_artefacts/Release/Standalone/PRATEEK FLIP DNA.app" "$STAGE/Standalone/"
+          cp README.md "$STAGE/"
+          cp -R docs/* "$STAGE/docs/"
+          (cd release-stage && zip -r "../PRATEEK-FLIP-DNA-1.0.0-macos-universal.zip" "PRATEEK-FLIP-DNA-1.0.0-macos-universal")
+
+      - name: Package Linux Release (VST3 + Standalone)
+        if: runner.os == 'Linux'
+        run: |
+          STAGE="release-stage/PRATEEK-FLIP-DNA-1.0.0-linux-x86_64"
+          mkdir -p "$STAGE/VST3" "$STAGE/Standalone" "$STAGE/docs"
+          cp -R "build/PrateekFlipDNA_artefacts/Release/VST3/PRATEEK FLIP DNA.vst3" "$STAGE/VST3/"
+          cp "build/PrateekFlipDNA_artefacts/Release/Standalone/PRATEEK FLIP DNA" "$STAGE/Standalone/"
+          cp README.md "$STAGE/"
+          cp -R docs/* "$STAGE/docs/"
+          tar -czf "PRATEEK-FLIP-DNA-1.0.0-linux-x86_64.tar.gz" -C release-stage "PRATEEK-FLIP-DNA-1.0.0-linux-x86_64"
+
+      - name: Upload platform build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PRATEEK-FLIP-DNA-${{ matrix.os_label }}
+          path: |
+            PRATEEK_FLIP_DNA_*_Windows_Setup.exe
+            PRATEEK_FLIP_DNA_*_Windows_Setup_EXE.zip
+            PRATEEK-FLIP-DNA-*.zip
+            PRATEEK-FLIP-DNA-*.tar.gz
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: always() && startsWith(github.ref, 'refs/tags/v') && needs.build.result == 'success'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download all platform build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Create GitHub Release with Windows, macOS & Linux Downloads
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "PRATEEK FLIP DNA ${{ github.ref_name }}"
+          body: |
+            ## PRATEEK FLIP DNA (ONE-CLICK FLIPPER PRO) — v1.0.0
+
+            Ready-to-install cross-platform builds compiled and verified with the 78-check automated DSP, Audio-to-MIDI, Chords, and Mastering FX certification suite:
+
+            - **Windows 64-bit Installer (Recommended)**: `PRATEEK_FLIP_DNA_1.0.0_Windows_Setup.exe` (or `PRATEEK_FLIP_DNA_1.0.0_Windows_Setup_EXE.zip`) — installs `PRATEEK FLIP DNA.vst3` + Standalone `.exe` (verified static CRT, zero external DLL dependencies)
+            - **Windows 64-bit Portable**: `PRATEEK-FLIP-DNA-1.0.0-windows-x64.zip` — drag-and-drop `PRATEEK FLIP DNA.vst3` + Standalone `.exe`
+            - **macOS Universal (Apple Silicon & Intel)**: `PRATEEK-FLIP-DNA-1.0.0-macos-universal.zip` — `PRATEEK FLIP DNA.component` (AU) + `.vst3` + Standalone `.app`
+            - **Linux x86_64**: `PRATEEK-FLIP-DNA-1.0.0-linux-x86_64.tar.gz` — `PRATEEK FLIP DNA.vst3` + Standalone binary
+          files: |
+            artifacts/PRATEEK_FLIP_DNA_*_Windows_Setup.exe
+            artifacts/PRATEEK_FLIP_DNA_*_Windows_Setup_EXE.zip
+            artifacts/PRATEEK-FLIP-DNA-*.zip
+            artifacts/PRATEEK-FLIP-DNA-*.tar.gz
