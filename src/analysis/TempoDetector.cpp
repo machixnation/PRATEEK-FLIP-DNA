@@ -126,9 +126,30 @@ TempoAnalysisOutput TempoDetector::analyze (const TransientAnalysisOutput& trans
     // Keep within typical musical production range
     while (detectedBpm < 65.0) detectedBpm *= 2.0;
     while (detectedBpm > 180.0) detectedBpm *= 0.5;
-    // Snap very close integer tempos (within 0.18 BPM) cleanly
+
+    // Studio loop-duration reinforcement: if the sample is an exact 2, 4, or 8-bar loop
+    // whose implied BPM is within 1.8% of our autocorrelation peak, lock to that exact BPM!
+    const double durSec = static_cast<double> (totalSamples) / std::max (1.0, sampleRate);
+    if (durSec >= 2.0 && durSec <= 28.0)
+    {
+        for (int bars : { 2, 4, 8 })
+        {
+            const double loopBpm = (static_cast<double> (bars * 4) * 60.0) / durSec;
+            if (loopBpm >= 65.0 && loopBpm <= 180.0)
+            {
+                const double relErr = std::abs (loopBpm - detectedBpm) / std::max (1.0, detectedBpm);
+                if (relErr < 0.018)
+                {
+                    detectedBpm = loopBpm;
+                    break;
+                }
+            }
+        }
+    }
+
+    // Snap very close integer tempos (within 0.20 BPM) cleanly
     const double nearestInt = std::round (detectedBpm);
-    if (std::abs (detectedBpm - nearestInt) < 0.18)
+    if (std::abs (detectedBpm - nearestInt) < 0.20)
         detectedBpm = nearestInt;
 
     out.detectedBpm = std::clamp (detectedBpm, 50.0, 200.0);

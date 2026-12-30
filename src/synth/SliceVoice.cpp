@@ -357,7 +357,10 @@ void SliceVoice::render (float* outL,
             sR = filterR.processSample (0, sR);
         }
 
-        const float g = env * velocityGain * quickChokeGain;
+        const float chokeAmp = quickChoking
+                             ? (0.5f * (1.0f - std::cos (juce::MathConstants<float>::pi * std::clamp (quickChokeGain, 0.0f, 1.0f))))
+                             : 1.0f;
+        const float g = env * velocityGain * chokeAmp;
         const float sampleOutL = sL * g * panLeft + declickL;
         const float sampleOutR = sR * g * panRight + declickR;
         declickL *= declickDecay;

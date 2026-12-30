@@ -1,11 +1,223 @@
 #include "SliceManager.h"
 #include "../analysis/TransientDetector.h"
+#include <juce_dsp/juce_dsp.h>
 #include <algorithm>
 #include <cmath>
+#include <complex>
 #include <set>
 
 namespace flipdna
 {
+
+namespace
+{
+// Fast 12-bin Harmonic Chroma + Bass Energy extractor for a slice window (65 Hz .. 2800 Hz).
+void computeSliceChromaAndBass (const SampleData& sample,
+                                int startSample,
+                                int lengthSamples,
+                                std::array<float, 12>& outChroma,
+                                float& outHarmonicClarity,
+                                float& outBassEnergy,
+                                int& outDominantPc)
+{
+    outChroma.fill (0.0f);
+    outHarmonicClarity = 0.0f;
+    outBassEnergy = 0.0f;
+    outDominantPc = -1;
+
+    const int total = sample.getNumSamples();
+    const int chs = sample.getNumChannels();
+    if (total <= 0 || chs <= 0 || lengthSamples < 128 || sample.sampleRate <= 0.0)
+        return;
+
+    constexpr int kOrder = 11; // 2048-pt FFT (~21.5 Hz resolution @ 44.1 kHz)
+    constexpr int kSize = 1 << kOrder;
+    constexpr int kBins = kSize / 2 + 1;
+    juce::dsp::FFT fft (kOrder);
+
+    std::vector<std::complex<float>> timeIn (kSize, { 0.0f, 0.0f });
+    std::vector<std::complex<float>> freqOut (kSize, { 0.0f, 0.0f });
+
+    // Analyze up to 2 frames inside the first 0.45s of the slice so we capture the chord body cleanly
+    const int inspectLen = std::min (lengthSamples, static_cast<int> (0.45 * sample.sampleRate));
+    const int numFrames = (inspectLen >= kSize + 1024) ? 2 : 1;
+    double bassSum = 0.0;
+    double totalSpecSum = 0.0;
+
+    for (int f = 0; f < numFrames; ++f)
+    {
+        const int frameStart = startSample + (f * std::max (0, inspectLen - kSize));
+        for (int i = 0; i < kSize; ++i)
+        {
+            const int idx = frameStart + i;
+            float s = 0.0f;
+            if (idx >= startSample && idx < std::min (total, startSample + lengthSamples))
+            {
+                for (int c = 0; c < chs; ++c)
+                    s += sample.buffer.getSample (c, idx);
+                s /= static_cast<float> (chs);
+            }
+            const float w = 0.5f * (1.0f - std::cos (juce::MathConstants<float>::twoPi * static_cast<float> (i) / static_cast<float> (kSize)));
+            timeIn[static_cast<size_t> (i)] = { s * w, 0.0f };
+        }
+
+        fft.perform (timeIn.data(), freqOut.data(), false);
+
+        for (int b = 2; b < kBins; ++b)
+        {
+            const double hz = static_cast<double> (b) * sample.sampleRate / static_cast<double> (kSize);
+            if (hz < 45.0 || hz > 4200.0)
+                continue;
+            const float mag = std::abs (freqOut[static_cast<size_t> (b)]);
+            const float pow2 = mag * mag;
+            totalSpecSum += static_cast<double> (pow2);
+            if (hz <= 165.0)
+                bassSum += static_cast<double> (pow2);
+
+            if (hz >= 65.0 && hz <= 2800.0)
+            {
+                const double midi = 69.0 + 12.0 * std::log2 (hz / 440.0);
+                const int pc = ((static_cast<int> (std::round (midi)) % 12) + 12) % 12;
+                // Mild bass-root weighting so chord roots stand out clearly
+                const float rootWeight = (hz < 320.0) ? 1.35f : 1.0f;
+                outChroma[static_cast<size_t> (pc)] += pow2 * rootWeight;
+            }
+        }
+    }
+
+    float maxC = 0.0f;
+    float sumC = 0.0f;
+    int bestPc = -1;
+    for (int i = 0; i < 12; ++i)
+    {
+        sumC += outChroma[static_cast<size_t> (i)];
+        if (outChroma[static_cast<size_t> (i)] > maxC)
+        {
+            maxC = outChroma[static_cast<size_t> (i)];
+            bestPc = i;
+        }
+    }
+
+    if (sumC > 1.0e-9f)
+    {
+        for (int i = 0; i < 12; ++i)
+            outChroma[static_cast<size_t> (i)] /= sumC;
+        // Tonality / clarity: how concentrated the pitch classes are (triads/7ths score high, pure noise scores low)
+        const float topNorm = maxC / sumC;
+        outHarmonicClarity = std::clamp ((topNorm - 0.083f) * 3.8f, 0.0f, 1.0f);
+        outDominantPc = bestPc;
+    }
+
+    if (totalSpecSum > 1.0e-9)
+        outBassEnergy = static_cast<float> (std::clamp (bassSum / totalSpecSum * 2.2, 0.0, 1.0));
+}
+
+// Compute harmonic chord-change onset positions across a sample via frame-to-frame chroma novelty.
+// Catches smooth Rhodes/strings/piano/vocal chord shifts even when there are ZERO drums!
+std::vector<OnsetMarker> detectChordChangeMarkers (const SampleData& sample)
+{
+    std::vector<OnsetMarker> markers;
+    const int total = sample.getNumSamples();
+    const int chs = sample.getNumChannels();
+    if (total < 4096 || chs <= 0 || sample.sampleRate <= 0.0)
+        return markers;
+
+    constexpr int kOrder = 11; // 2048-pt FFT
+    constexpr int kSize = 1 << kOrder;
+    constexpr int kHop = 1024; // ~23 ms steps
+    constexpr int kBins = kSize / 2 + 1;
+
+    // Limit heavy chroma scan to first 90 seconds if a giant file is dropped
+    const int scanSamples = std::min (total, static_cast<int> (90.0 * sample.sampleRate));
+    const int numFrames = std::max (0, (scanSamples - kSize) / kHop);
+    if (numFrames < 6)
+        return markers;
+
+    juce::dsp::FFT fft (kOrder);
+    std::vector<std::complex<float>> timeIn (kSize);
+    std::vector<std::complex<float>> freqOut (kSize);
+    std::vector<std::array<float, 12>> chromas (static_cast<size_t> (numFrames));
+    std::vector<float> frameRms (static_cast<size_t> (numFrames), 0.0f);
+
+    for (int f = 0; f < numFrames; ++f)
+    {
+        const int pos = f * kHop;
+        double sq = 0.0;
+        for (int i = 0; i < kSize; ++i)
+        {
+            float s = 0.0f;
+            for (int c = 0; c < chs; ++c)
+                s += sample.buffer.getSample (c, pos + i);
+            s /= static_cast<float> (chs);
+            sq += static_cast<double> (s) * static_cast<double> (s);
+            const float w = 0.5f * (1.0f - std::cos (juce::MathConstants<float>::twoPi * static_cast<float> (i) / static_cast<float> (kSize)));
+            timeIn[static_cast<size_t> (i)] = { s * w, 0.0f };
+        }
+        frameRms[static_cast<size_t> (f)] = static_cast<float> (std::sqrt (sq / static_cast<double> (kSize)));
+        fft.perform (timeIn.data(), freqOut.data(), false);
+
+        std::array<float, 12> c {};
+        float sum = 0.0f;
+        for (int b = 3; b < kBins; ++b)
+        {
+            const double hz = static_cast<double> (b) * sample.sampleRate / static_cast<double> (kSize);
+            if (hz < 65.0 || hz > 2600.0)
+                continue;
+            const float m = std::abs (freqOut[static_cast<size_t> (b)]);
+            const double midi = 69.0 + 12.0 * std::log2 (hz / 440.0);
+            const int pc = ((static_cast<int> (std::round (midi)) % 12) + 12) % 12;
+            c[static_cast<size_t> (pc)] += m * m;
+            sum += m * m;
+        }
+        if (sum > 1.0e-8f)
+            for (float& v : c) v /= sum;
+        chromas[static_cast<size_t> (f)] = c;
+    }
+
+    // Half-wave L1 harmonic novelty comparing 2-frame lookback vs 2-frame lookahead
+    std::vector<float> novelty (static_cast<size_t> (numFrames), 0.0f);
+    float maxNov = 0.0f;
+    for (int f = 2; f < numFrames - 2; ++f)
+    {
+        if (frameRms[static_cast<size_t> (f)] < 0.008f)
+            continue;
+        float diff = 0.0f;
+        for (int pc = 0; pc < 12; ++pc)
+        {
+            const float prev = 0.5f * (chromas[static_cast<size_t> (f - 2)][static_cast<size_t> (pc)]
+                                     + chromas[static_cast<size_t> (f - 1)][static_cast<size_t> (pc)]);
+            const float next = 0.5f * (chromas[static_cast<size_t> (f)][static_cast<size_t> (pc)]
+                                     + chromas[static_cast<size_t> (f + 1)][static_cast<size_t> (pc)]);
+            diff += std::abs (next - prev);
+        }
+        novelty[static_cast<size_t> (f)] = diff * 0.5f; // [0..1]
+        maxNov = std::max (maxNov, novelty[static_cast<size_t> (f)]);
+    }
+
+    if (maxNov < 0.12f)
+        return markers;
+
+    const int minSpacingFrames = std::max (4, static_cast<int> (0.18 * sample.sampleRate / static_cast<double> (kHop)));
+    int lastPicked = -minSpacingFrames;
+    for (int f = 3; f < numFrames - 3; ++f)
+    {
+        const float v = novelty[static_cast<size_t> (f)];
+        if (v < std::max (0.18f, maxNov * 0.34f))
+            continue;
+        if (v >= novelty[static_cast<size_t> (f - 1)] && v >= novelty[static_cast<size_t> (f + 1)]
+            && v >= novelty[static_cast<size_t> (f - 2)] && v >= novelty[static_cast<size_t> (f + 2)]
+            && (f - lastPicked) >= minSpacingFrames)
+        {
+            OnsetMarker om;
+            om.sampleIndex = f * kHop;
+            om.strength = std::clamp (v / std::max (0.2f, maxNov), 0.1f, 1.0f);
+            markers.push_back (om);
+            lastPicked = f;
+        }
+    }
+    return markers;
+}
+} // namespace
 
 int SliceManager::findNearestZeroCrossing (const SampleData& sample, int targetSample, int searchRadius) const
 {
@@ -49,6 +261,9 @@ void SliceManager::analyzeSliceFeatures (const SampleData& sample, Slice& slice)
     {
         slice.isSilent = true;
         slice.usefulnessScore = 0.0f;
+        slice.chroma.fill (0.0f);
+        slice.harmonicClarity = 0.0f;
+        slice.bassEnergy = 0.0f;
         return;
     }
 
@@ -96,21 +311,29 @@ void SliceManager::analyzeSliceFeatures (const SampleData& sample, Slice& slice)
     const float crest = rms > 1.0e-5f ? (peak / rms) : 1.0f;
     slice.percussiveness = std::clamp (0.5f * slice.attackSharpness + 0.5f * std::clamp ((crest - 1.5f) / 6.0f, 0.0f, 1.0f), 0.0f, 1.0f);
 
-    // Per-slice dominant pitch class (for harmonic awareness in FlipEngine)
-    slice.estimatedPitchClass = slice.isSilent ? -1 : keyDetector.estimateSlicePitchClass (sample.buffer, sample.sampleRate, slice.startSample, slice.endSample);
-
-    // Usefulness score: favors non-silent, musically substantial slices with clean onset & sufficient length
+    // Rich 12-bin Chroma DNA, Harmonic Clarity, Bass Energy, and Dominant Pitch Class
     if (slice.isSilent)
     {
+        slice.chroma.fill (0.0f);
+        slice.harmonicClarity = 0.0f;
+        slice.bassEnergy = 0.0f;
+        slice.estimatedPitchClass = -1;
         slice.usefulnessScore = 0.02f;
     }
     else
     {
+        int domPc = -1;
+        computeSliceChromaAndBass (sample, slice.startSample, len,
+                                   slice.chroma, slice.harmonicClarity, slice.bassEnergy, domPc);
+        slice.estimatedPitchClass = (domPc >= 0) ? domPc
+            : keyDetector.estimateSlicePitchClass (sample.buffer, sample.sampleRate, slice.startSample, slice.endSample);
+
         const float durationSec = static_cast<float> (len) / static_cast<float> (std::max (1.0, sample.sampleRate));
-        const float durScore = std::clamp (durationSec / 0.18f, 0.15f, 1.0f);
+        const float durScore = std::clamp (durationSec / 0.22f, 0.15f, 1.0f);
         const float energyScore = std::clamp (rms * 5.0f, 0.1f, 1.0f);
-        const float onsetScore = 0.4f + 0.6f * slice.attackSharpness;
-        slice.usefulnessScore = std::clamp (0.45f * energyScore + 0.30f * onsetScore + 0.25f * durScore, 0.05f, 1.0f);
+        const float onsetScore = 0.35f + 0.65f * slice.attackSharpness;
+        const float harmonicScore = 0.35f + 0.65f * slice.harmonicClarity;
+        slice.usefulnessScore = std::clamp (0.34f * energyScore + 0.26f * harmonicScore + 0.22f * onsetScore + 0.18f * durScore, 0.05f, 1.0f);
     }
 }
 
@@ -192,6 +415,24 @@ SliceBankSnapshotPtr SliceManager::buildBankFromStarts (const SampleData& sample
         bank->slices.push_back (std::move (s));
     }
 
+    // Tag slices that begin on a fresh harmonic chord change (gold pads for J Dilla / No I.D. flipping!)
+    for (size_t i = 0; i < bank->slices.size(); ++i)
+    {
+        auto& cur = bank->slices[i];
+        if (i == 0)
+        {
+            cur.isChordChange = ! cur.isSilent;
+            continue;
+        }
+        const auto& prev = bank->slices[i - 1];
+        float l1 = 0.0f;
+        for (int pc = 0; pc < 12; ++pc)
+            l1 += std::abs (cur.chroma[static_cast<size_t> (pc)] - prev.chroma[static_cast<size_t> (pc)]);
+        cur.isChordChange = (! cur.isSilent) && ((l1 * 0.5f) >= 0.28f || prev.isSilent);
+        if (cur.isChordChange)
+            cur.usefulnessScore = std::min (1.0f, cur.usefulnessScore + 0.14f);
+    }
+
     return bank;
 }
 
@@ -271,21 +512,22 @@ SliceBankSnapshotPtr SliceManager::generateSlices (const SampleData& sample,
     }
     else if (config.mode == ChopMode::Smart)
     {
-        // SMART MODE (MPC / Serato Sample Beat-Locked Chopping):
-        // Place chops strictly on musical beat/half-beat/bar boundaries anchored to Bar 1 Beat 1,
-        // and magnetically snap ONLY within a tight ±25 ms window to the strongest acoustic attack
-        // so every pad starts crisp AND stays dead-tight on the musical groove!
+        // SMART MODE (J Dilla / No I.D. / Serato "Find Samples" Musical Chop Engine):
+        // Combines Acoustic Transients + Harmonic Chord-Change Novelty with self-correcting
+        // beat tracking so chops lock to real chord changes & musical attacks on BOTH
+        // live 1970s soul records (with human tempo drift) AND drumless Rhodes/strings/vocals!
         const double stepBeats = std::max (0.5, getGridDivisionBeats (config.gridDivision));
-        // Auto-adapt step size (0.5, 1.0, 2.0, 4.0 beats) so the musical region fills maxCount cleanly
         const double totalBeats = static_cast<double> (totalSamples) / std::max (1.0, samplesPerBeat);
         double effectiveBeats = stepBeats;
         while (totalBeats / effectiveBeats > static_cast<double> (maxCount) && effectiveBeats < 4.0)
             effectiveBeats *= 2.0;
 
         const double stepSamples = std::max (128.0, samplesPerBeat * effectiveBeats);
-        // Tight <= 25 ms snap window prevents drifting off-beat (old 35% window could drift >200 ms!)
-        const double snapWindow = std::min (stepSamples * 0.12, 0.025 * sample.sampleRate);
+        const double transientWindow = std::min (stepSamples * 0.14, 0.032 * sample.sampleRate);
+        const double chordWindow = std::min (stepSamples * 0.22, 0.075 * sample.sampleRate);
+
         const auto& transients = sample.analysis.transients;
+        const auto chordMarkers = detectChordChangeMarkers (sample);
 
         int anchor = sample.analysis.firstNonSilentSample;
         if (! sample.analysis.downbeatPositions.empty() && sample.analysis.downbeatPositions.front() < static_cast<int> (samplesPerBeat))
@@ -293,29 +535,77 @@ SliceBankSnapshotPtr SliceManager::generateSlices (const SampleData& sample,
         else if (! sample.analysis.beatPositions.empty() && sample.analysis.beatPositions.front() < static_cast<int> (samplesPerBeat * 0.5))
             anchor = sample.analysis.beatPositions.front();
 
-        for (int i = 0; i < maxCount; ++i)
+        // If sample is drumless (very few transients) and has strong harmonic chord changes,
+        // lock directly onto the detected chord changes first!
+        const bool isDrumlessHarmonic = (transients.size() < 4 && chordMarkers.size() >= 2);
+        if (isDrumlessHarmonic)
         {
-            const double idealPos = static_cast<double> (anchor) + static_cast<double> (i) * stepSamples;
-            if (idealPos >= static_cast<double> (totalSamples - 64))
-                break;
-
-            int chosen = static_cast<int> (std::round (idealPos));
-            float bestScore = -1.0f;
-            for (const auto& t : transients)
+            starts.push_back (config.snapToZeroCrossing ? findNearestZeroCrossing (sample, anchor, 64) : anchor);
+            for (const auto& cm : chordMarkers)
             {
-                const double dist = std::abs (static_cast<double> (t.sampleIndex) - idealPos);
-                if (dist <= snapWindow)
+                if (static_cast<int> (starts.size()) >= maxCount)
+                    break;
+                if (cm.sampleIndex > anchor + static_cast<int> (0.18 * sample.sampleRate))
+                    starts.push_back (config.snapToZeroCrossing ? findNearestZeroCrossing (sample, cm.sampleIndex, 64) : cm.sampleIndex);
+            }
+        }
+        else
+        {
+            // Self-correcting musical beat tracking: step from previous locked beat (prevPos + stepSamples)
+            // so live recordings never drift mid-word across 16 pads!
+            double currentBeatPos = static_cast<double> (anchor);
+            for (int i = 0; i < maxCount; ++i)
+            {
+                if (currentBeatPos >= static_cast<double> (totalSamples - 64))
+                    break;
+
+                const double idealPos = currentBeatPos;
+                int chosen = static_cast<int> (std::round (idealPos));
+                float bestScore = -1.0f;
+                bool snapped = false;
+
+                // 1. Check acoustic transients within tight musical beat window
+                for (const auto& t : transients)
                 {
-                    const float proximity = 1.0f - static_cast<float> (dist / std::max (1.0, snapWindow));
-                    const float score = t.strength * 0.65f + proximity * 0.35f;
-                    if (score > bestScore)
+                    const double dist = std::abs (static_cast<double> (t.sampleIndex) - idealPos);
+                    if (dist <= transientWindow)
                     {
-                        bestScore = score;
-                        chosen = t.sampleIndex;
+                        const float proximity = 1.0f - static_cast<float> (dist / std::max (1.0, transientWindow));
+                        const float score = t.strength * 0.65f + proximity * 0.35f;
+                        if (score > bestScore)
+                        {
+                            bestScore = score;
+                            chosen = t.sampleIndex;
+                            snapped = true;
+                        }
                     }
                 }
+
+                // 2. Also reward harmonic chord-change peaks (catches smooth Rhodes/string changes!)
+                for (const auto& cm : chordMarkers)
+                {
+                    const double dist = std::abs (static_cast<double> (cm.sampleIndex) - idealPos);
+                    if (dist <= chordWindow)
+                    {
+                        const float proximity = 1.0f - static_cast<float> (dist / std::max (1.0, chordWindow));
+                        const float score = cm.strength * 0.72f + proximity * 0.32f;
+                        if (score > bestScore)
+                        {
+                            bestScore = score;
+                            chosen = cm.sampleIndex;
+                            snapped = true;
+                        }
+                    }
+                }
+
+                const int finalPos = config.snapToZeroCrossing ? findNearestZeroCrossing (sample, chosen, 64) : chosen;
+                starts.push_back (finalPos);
+
+                // Gently self-correct tracker (70% snapped beat + 30% ideal) so live tempo drift stays locked
+                // without jittering wildly on syncopated pickups!
+                const double nextBase = snapped ? (0.70 * static_cast<double> (finalPos) + 0.30 * idealPos) : idealPos;
+                currentBeatPos = nextBase + stepSamples;
             }
-            starts.push_back (config.snapToZeroCrossing ? findNearestZeroCrossing (sample, chosen, 64) : chosen);
         }
     }
     else if (config.mode == ChopMode::MusicalPhrase)

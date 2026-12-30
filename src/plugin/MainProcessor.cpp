@@ -815,11 +815,18 @@ double MainProcessor::computeGlobalTimeStretchRatio (const SampleData& sample, d
         case TempoSyncMode::HostSync:
         default:
         {
+            // Protect free-time rubato/vocal samples with very low tempo confidence from bogus stretching
+            if (! bpmOverrideActive.load (std::memory_order_relaxed) && sample.analysis.bpmConfidence < 0.22f)
+                return 1.0;
+
             // Smart half/double octave tempo folding (just like Serato Sample / Ableton Live):
             // e.g., a 72 BPM soul sample in a 140 BPM Trap DAW folds to 144 -> 140 BPM (1.028x, NOT 0.51x!)
             double ratio = origBpm / std::clamp (targetBpm, 40.0, 240.0);
             while (ratio < 0.707) ratio *= 2.0;
             while (ratio > 1.414) ratio *= 0.5;
+            // 1.5% deadzone preserves 100% raw bit-accurate MPC punch when sample already matches DAW tempo!
+            if (std::abs (ratio - 1.0) < 0.015)
+                return 1.0;
             return std::clamp (ratio, 0.5, 2.0);
         }
     }

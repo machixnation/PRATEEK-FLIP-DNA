@@ -2,6 +2,7 @@
 
 #include "Types.h"
 #include <juce_audio_basics/juce_audio_basics.h>
+#include <array>
 #include <memory>
 #include <vector>
 
@@ -31,11 +32,11 @@ struct Slice
     float pan = 0.0f;              // -1..+1
     float timeStretchRatio = 1.0f; // 0.5..2.0 (1.0 = original duration)
 
-    // Per-slice ADSR envelope (punchy MPC defaults)
-    float attackMs = 2.0f;
+    // Per-slice ADSR envelope (punchy MPC 3000 defaults)
+    float attackMs = 1.5f;
     float decayMs = 120.0f;
     float sustain = 1.0f;
-    float releaseMs = 32.0f;
+    float releaseMs = 30.0f;
 
     // Per-slice filter
     FilterMode filterMode = FilterMode::LowPass;
@@ -52,13 +53,17 @@ struct Slice
     bool locked = false;
     int chokeGroup = 1; // 0 = no choke, 1..8 = mutually exclusive choke group
 
-    // Analysis metadata used by FlipEngine for intelligent musical selection
+    // Analysis metadata used by FlipEngine for J Dilla / No I.D. harmonic & musical chop selection
     float rmsEnergy = 0.0f;
     float peakEnergy = 0.0f;
     float attackSharpness = 0.0f;
     float percussiveness = 0.5f;
     float spectralCentroidHz = 1000.0f;
     int estimatedPitchClass = -1;
+    std::array<float, 12> chroma {};     // Normalized 12-bin pitch-class profile (chord DNA!)
+    float harmonicClarity = 0.0f;        // How rich/tonal the chord or melody is [0..1]
+    float bassEnergy = 0.0f;             // Low-end foundation energy [0..1]
+    bool isChordChange = false;          // True when slice begins on a fresh harmonic chord change
     float usefulnessScore = 0.5f;
     bool isSilent = false;
 

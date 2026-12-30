@@ -13,9 +13,13 @@ struct HumanGrooveTemplate
 {
     std::vector<double> barABeats;       // Call bar chop trigger beats (always anchored at 0.0)
     std::vector<double> barBBeats;       // Answer bar chop trigger beats
-    std::vector<double> turnaroundBeats; // Bar 4 turnaround variation (optional; falls back to barBBeats)
+    std::vector<double> turnaroundBeats; // Bar 4 turnaround variation
     float gateRatio = 0.995f;            // 0.995 = seamless MPC legato play-through into next choke; 0.88 = tight house gate
     int complexityTier = 1;              // 0 = spacious/chill, 1 = classic MPC sweet spot, 2 = active/syncopated
+    bool dillaPickupTap = false;         // Signature J Dilla rising-velocity MPC pad catch ("ch-ch-CHOP!")
+    bool noIdBreathDrop = false;         // Signature No I.D. Bar-4 dramatic breathing pull-back before Bar 1!
+    bool houseSidechainContour = false;  // French-House / Kaytranada kick-ducked offbeat bloom velocity curve
+    bool premierStabGate = false;        // DJ Premier / Dr. Dre crisp stab-and-space rhythmic gate on short hits
 };
 
 // Genuine musical arrangement profile for each of the 8 production styles.
@@ -27,18 +31,18 @@ struct StyleProfile
     // Curated human producer groove templates for this genre
     std::vector<HumanGrooveTemplate> grooveTemplates;
 
-    // 16-step base weights kept for fallback / turnaround embellishment
+    // 16-step base weights kept for compatibility
     std::array<float, 16> barAWeights {};
     std::array<float, 16> barBWeights {};
 
-    float defaultSwing = 0.56f;        // 0.50 = straight .. 0.66 = MPC/jazz swing (applied ONLY to offbeats!)
-    float restProbability = 0.12f;     // Subtle intentional breath on rare non-anchor hits
-    float repeatPhraseProb = 0.85f;    // How strongly Bar 1 motif repeats in Bar 3 (A-B-A-C human form!)
+    float defaultSwing = 0.58f;        // 0.50 = straight .. 0.66 = MPC/jazz swing (applied ONLY to offbeats!)
+    float restProbability = 0.08f;     // Subtle intentional breath on rare non-anchor hits
+    float repeatPhraseProb = 0.90f;    // How strongly Bar 1 motif repeats in Bar 3 (A-B-A-C human form!)
     float reverseProb = 0.02f;         // Tasteful Bar 4 pre-drop reverse swells (NOT random mid-bar chaos)
     float stutterProb = 0.04f;         // Intentional turnaround double-tap / ratchet (Bar 4 beat 4)
-    float pitchVariationProb = 0.05f;  // Cohesive harmonic pitch (0 st default; subtle octave/turnaround lift at high intensity)
-    float filterMotionAmount = 0.16f;  // Subtle per-step filter cutoff phrasing
-    float panSpread = 0.06f;           // Tight centered punch on main hits
+    float pitchVariationProb = 0.04f;  // Cohesive harmonic pitch (0 st default; subtle octave/turnaround lift at high intensity)
+    float filterMotionAmount = 0.16f;  // Subtle per-step filter cutoff phrasing (e.g. SP-303 / MPC warmth)
+    float panSpread = 0.05f;           // Tight centered punch on main hits
     float microTimingBiasMs = 0.0f;    // Applied ONLY to offbeats (NEVER delays Beat 1!)
     float velocityDynamicRange = 0.18f;
 

@@ -1426,6 +1426,93 @@ int main()
             check (hasNoNaNOrClip (warped) && stereoCorr > 0.80,
                    "Linked-Stereo 8x Phase Vocoder preserves tight stereo phase coherence (corr=" + std::to_string (stereoCorr) + ")");
         }
+
+        // 17d. Drumless 4-Chord Soul Rhodes Smart Slicing detects chord changes without drums
+        {
+            const double sr = 44100.0;
+            const int len = static_cast<int> (8.0 * sr); // 4 chords x 2s each (completely drumless!)
+            juce::AudioBuffer<float> rhodes (2, len);
+            rhodes.clear();
+            const int chords[4][4] = {
+                { 48, 60, 63, 67 }, // Cm
+                { 41, 53, 56, 60 }, // Fm
+                { 44, 56, 60, 63 }, // Ab
+                { 43, 55, 59, 62 }  // G
+            };
+            for (int cIdx = 0; cIdx < 4; ++cIdx)
+            {
+                const int s0 = cIdx * static_cast<int> (2.0 * sr);
+                const int s1 = (cIdx + 1) * static_cast<int> (2.0 * sr);
+                for (int i = s0; i < s1; ++i)
+                {
+                    const double t = static_cast<double> (i - s0) / sr;
+                    const double env = std::min (1.0, t / 0.04) * std::exp (-t * 0.45);
+                    float v = 0.0f;
+                    for (int n = 0; n < 4; ++n)
+                    {
+                        const double hz = 440.0 * std::pow (2.0, (chords[cIdx][n] - 69.0) / 12.0);
+                        v += 0.16f * static_cast<float> (std::sin (juce::MathConstants<double>::twoPi * hz * t) * env);
+                    }
+                    rhodes.setSample (0, i, v);
+                    rhodes.setSample (1, i, v);
+                }
+            }
+            auto drumlessSample = SampleLoader::createFromBuffer (rhodes, sr, "DrumlessRhodes.wav", 991);
+            auto mutableDrumless = std::make_shared<SampleData> (*drumlessSample);
+            SampleAnalyzer sa;
+            mutableDrumless->analysis = sa.analyze (*mutableDrumless, 0.55f);
+
+            SliceManager sm;
+            ChopConfig cfg;
+            cfg.mode = ChopMode::Smart;
+            cfg.gridDivision = GridDivision::Quarter;
+            cfg.bpm = 120.0;
+            cfg.maxSlices = 16;
+            auto bank = sm.generateSlices (*mutableDrumless, cfg, 991);
+            int chordChangeCount = 0;
+            for (const auto& sl : bank->slices)
+                if (sl.isChordChange)
+                    ++chordChangeCount;
+            check (bank->size() >= 4 && chordChangeCount >= 3,
+                   "Smart Chop detects harmonic chord changes on drumless Rhodes sample (slices="
+                   + std::to_string (bank->size()) + ", chordChanges=" + std::to_string (chordChangeCount) + ")");
+        }
+
+        // 17e. Producer Presets Audit: J Dilla, DJ Premier, No I.D., Dr. Dre, Metro Boomin
+        {
+            std::cout << "\n--- Producer Signature Flip Audit (J Dilla / DJ Premier / No I.D. / Dr. Dre / Metro Boomin) ---\n";
+            bool allPresetsClean = true;
+            double noIdAvgDur = 0.0;
+            for (int pi = 0; pi < 5; ++pi)
+            {
+                proc.setSeed (static_cast<uint64_t> (51500 + pi * 313));
+                proc.setCurrentProgram (pi);
+                const auto pat = proc.getPatternSnapshot();
+                if (pat == nullptr || pat->events.empty())
+                {
+                    allPresetsClean = false;
+                    continue;
+                }
+                if (std::abs (pat->events.front().startBeat) > 1.0e-5)
+                    allPresetsClean = false;
+
+                double sumDur = 0.0;
+                for (const auto& ev : pat->events) sumDur += ev.durationBeats;
+                const double avgDur = sumDur / static_cast<double> (pat->events.size());
+                if (pi == 2) noIdAvgDur = avgDur; // No I.D. Soul Narrative
+
+                std::cout << "  [" << proc.getProgramName (pi).toStdString() << "] ev=" << pat->events.size()
+                          << " | avgDur=" << std::fixed << std::setprecision (2) << avgDur << " beats"
+                          << " | Bar1 beats: ";
+                for (const auto& ev : pat->events)
+                    if (ev.startBeat < 4.0)
+                        std::cout << "b" << std::setprecision (2) << ev.startBeat << "(S" << ev.sliceIndex << ") ";
+                std::cout << "\n";
+            }
+            check (allPresetsClean && noIdAvgDur >= 0.70,
+                   "J Dilla, DJ Premier, No I.D., Dr. Dre & Metro Boomin presets lock Beat 1 & generate authentic phrasing (No I.D. avgDur="
+                   + std::to_string (noIdAvgDur) + " beats)");
+        }
     }
 
     tempDir.deleteRecursively();

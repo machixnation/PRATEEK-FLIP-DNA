@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 project(PrateekFlipDNA
-    VERSION 1.1.0
+    VERSION 1.2.0
     DESCRIPTION "PRATEEK FLIP DNA (One-Click Flipper Pro) - Professional Sample-Flipping VST3/AU Instrument"
     LANGUAGES C CXX
 )
