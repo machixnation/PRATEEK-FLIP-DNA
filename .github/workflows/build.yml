@@ -72,41 +72,41 @@ jobs:
         run: |
           cmd /c "installer\windows\build_windows_installer.bat --skip-build --build-dir build"
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup build failed with exit code $LASTEXITCODE" }
-          $exe = "dist\PRATEEK_FLIP_DNA_1.0.0_Windows_Setup.exe"
+          $exe = "dist\PRATEEK_FLIP_DNA_1.1.0_Windows_Setup.exe"
           if (-not (Test-Path $exe)) { throw "Windows Setup EXE not found: $exe" }
-          Copy-Item $exe "PRATEEK_FLIP_DNA_1.0.0_Windows_Setup.exe"
-          Compress-Archive -Path $exe -DestinationPath "PRATEEK_FLIP_DNA_1.0.0_Windows_Setup_EXE.zip" -Force
+          Copy-Item $exe "PRATEEK_FLIP_DNA_1.1.0_Windows_Setup.exe"
+          Compress-Archive -Path $exe -DestinationPath "PRATEEK_FLIP_DNA_1.1.0_Windows_Setup_EXE.zip" -Force
 
-          $stage = "release-stage/PRATEEK-FLIP-DNA-1.0.0-windows-x64"
+          $stage = "release-stage/PRATEEK-FLIP-DNA-1.1.0-windows-x64"
           New-Item -ItemType Directory -Force -Path "$stage/VST3", "$stage/Standalone", "$stage/docs" | Out-Null
           Copy-Item -Recurse "build/PrateekFlipDNA_artefacts/Release/VST3/PRATEEK FLIP DNA.vst3" "$stage/VST3/"
           Copy-Item "build/PrateekFlipDNA_artefacts/Release/Standalone/PRATEEK FLIP DNA.exe" "$stage/Standalone/"
           Copy-Item "README.md" "$stage/"
           Copy-Item -Recurse "docs/*" "$stage/docs/"
-          Compress-Archive -Path "$stage" -DestinationPath "PRATEEK-FLIP-DNA-1.0.0-windows-x64.zip" -Force
+          Compress-Archive -Path "$stage" -DestinationPath "PRATEEK-FLIP-DNA-1.1.0-windows-x64.zip" -Force
 
       - name: Package macOS Universal Release (AU + VST3 + Standalone)
         if: runner.os == 'macOS'
         run: |
-          STAGE="release-stage/PRATEEK-FLIP-DNA-1.0.0-macos-universal"
+          STAGE="release-stage/PRATEEK-FLIP-DNA-1.1.0-macos-universal"
           mkdir -p "$STAGE/AU" "$STAGE/VST3" "$STAGE/Standalone" "$STAGE/docs"
           cp -R "build/PrateekFlipDNA_artefacts/Release/AU/PRATEEK FLIP DNA.component" "$STAGE/AU/"
           cp -R "build/PrateekFlipDNA_artefacts/Release/VST3/PRATEEK FLIP DNA.vst3" "$STAGE/VST3/"
           cp -R "build/PrateekFlipDNA_artefacts/Release/Standalone/PRATEEK FLIP DNA.app" "$STAGE/Standalone/"
           cp README.md "$STAGE/"
           cp -R docs/* "$STAGE/docs/"
-          (cd release-stage && zip -r "../PRATEEK-FLIP-DNA-1.0.0-macos-universal.zip" "PRATEEK-FLIP-DNA-1.0.0-macos-universal")
+          (cd release-stage && zip -r "../PRATEEK-FLIP-DNA-1.1.0-macos-universal.zip" "PRATEEK-FLIP-DNA-1.1.0-macos-universal")
 
       - name: Package Linux Release (VST3 + Standalone)
         if: runner.os == 'Linux'
         run: |
-          STAGE="release-stage/PRATEEK-FLIP-DNA-1.0.0-linux-x86_64"
+          STAGE="release-stage/PRATEEK-FLIP-DNA-1.1.0-linux-x86_64"
           mkdir -p "$STAGE/VST3" "$STAGE/Standalone" "$STAGE/docs"
           cp -R "build/PrateekFlipDNA_artefacts/Release/VST3/PRATEEK FLIP DNA.vst3" "$STAGE/VST3/"
           cp "build/PrateekFlipDNA_artefacts/Release/Standalone/PRATEEK FLIP DNA" "$STAGE/Standalone/"
           cp README.md "$STAGE/"
           cp -R docs/* "$STAGE/docs/"
-          tar -czf "PRATEEK-FLIP-DNA-1.0.0-linux-x86_64.tar.gz" -C release-stage "PRATEEK-FLIP-DNA-1.0.0-linux-x86_64"
+          tar -czf "PRATEEK-FLIP-DNA-1.1.0-linux-x86_64.tar.gz" -C release-stage "PRATEEK-FLIP-DNA-1.1.0-linux-x86_64"
 
       - name: Upload platform build artifact
         uses: actions/upload-artifact@v4
@@ -135,14 +135,14 @@ jobs:
         with:
           name: "PRATEEK FLIP DNA ${{ github.ref_name }}"
           body: |
-            ## PRATEEK FLIP DNA (ONE-CLICK FLIPPER PRO) — v1.0.0
+            ## PRATEEK FLIP DNA (ONE-CLICK FLIPPER PRO) — v1.1.0 (Human Sampling & Timing Overhaul)
 
-            Ready-to-install cross-platform builds compiled and verified with the 78-check automated DSP, Audio-to-MIDI, Chords, and Mastering FX certification suite:
+            Compiled and verified with all **83 automated checks** (Beat-1 Timing Lock, MPC Play-Through, DAW Tempo Sync, Linked-Stereo 8x Phase Vocoder, Audio-to-MIDI, Chords, and Mastering FX):
 
-            - **Windows 64-bit Installer (Recommended)**: `PRATEEK_FLIP_DNA_1.0.0_Windows_Setup.exe` (or `PRATEEK_FLIP_DNA_1.0.0_Windows_Setup_EXE.zip`) — installs `PRATEEK FLIP DNA.vst3` + Standalone `.exe` (verified static CRT, zero external DLL dependencies)
-            - **Windows 64-bit Portable**: `PRATEEK-FLIP-DNA-1.0.0-windows-x64.zip` — drag-and-drop `PRATEEK FLIP DNA.vst3` + Standalone `.exe`
-            - **macOS Universal (Apple Silicon & Intel)**: `PRATEEK-FLIP-DNA-1.0.0-macos-universal.zip` — `PRATEEK FLIP DNA.component` (AU) + `.vst3` + Standalone `.app`
-            - **Linux x86_64**: `PRATEEK-FLIP-DNA-1.0.0-linux-x86_64.tar.gz` — `PRATEEK FLIP DNA.vst3` + Standalone binary
+            - **Windows 64-bit Installer (Recommended)**: `PRATEEK_FLIP_DNA_1.1.0_Windows_Setup.exe` (or `PRATEEK_FLIP_DNA_1.1.0_Windows_Setup_EXE.zip`) — installs `PRATEEK FLIP DNA.vst3` + Standalone `.exe` (verified static CRT)
+            - **Windows 64-bit Portable**: `PRATEEK-FLIP-DNA-1.1.0-windows-x64.zip` — drag-and-drop `PRATEEK FLIP DNA.vst3` + Standalone `.exe`
+            - **macOS Universal (Apple Silicon & Intel)**: `PRATEEK-FLIP-DNA-1.1.0-macos-universal.zip` — `PRATEEK FLIP DNA.component` (AU) + `.vst3` + Standalone `.app`
+            - **Linux x86_64**: `PRATEEK-FLIP-DNA-1.1.0-linux-x86_64.tar.gz` — `PRATEEK FLIP DNA.vst3` + Standalone binary
           files: |
             artifacts/PRATEEK_FLIP_DNA_*_Windows_Setup.exe
             artifacts/PRATEEK_FLIP_DNA_*_Windows_Setup_EXE.zip

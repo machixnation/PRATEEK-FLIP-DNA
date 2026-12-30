@@ -7,27 +7,40 @@
 namespace flipdna
 {
 
+// Producer-crafted human MPC chop groove template (1-bar Call A + 1-bar Answer B + Turnaround C).
+// Every beat position is in [0.0, 4.0) (quarter-note beats within a 4/4 bar).
+struct HumanGrooveTemplate
+{
+    std::vector<double> barABeats;       // Call bar chop trigger beats (always anchored at 0.0)
+    std::vector<double> barBBeats;       // Answer bar chop trigger beats
+    std::vector<double> turnaroundBeats; // Bar 4 turnaround variation (optional; falls back to barBBeats)
+    float gateRatio = 0.995f;            // 0.995 = seamless MPC legato play-through into next choke; 0.88 = tight house gate
+    int complexityTier = 1;              // 0 = spacious/chill, 1 = classic MPC sweet spot, 2 = active/syncopated
+};
+
 // Genuine musical arrangement profile for each of the 8 production styles.
 struct StyleProfile
 {
     FlipStyle style = FlipStyle::BoomBap;
     juce::String name;
 
-    // 16-step (1-bar of 16th notes) base groove probability weights [0..1]
-    // Distinct bar-A (call) and bar-B (response) rhythmic templates.
+    // Curated human producer groove templates for this genre
+    std::vector<HumanGrooveTemplate> grooveTemplates;
+
+    // 16-step base weights kept for fallback / turnaround embellishment
     std::array<float, 16> barAWeights {};
     std::array<float, 16> barBWeights {};
 
-    float defaultSwing = 0.58f;        // 0.5 = straight .. 0.72 = heavy swing
-    float restProbability = 0.20f;     // Rhythmic space / breathability
-    float repeatPhraseProb = 0.65f;    // How strongly Bar 1 motif repeats in Bar 3
-    float reverseProb = 0.08f;         // Probability of tasteful reverse chops
-    float stutterProb = 0.08f;         // Probability of 1/32 or triplet stutters
-    float pitchVariationProb = 0.25f;  // Probability of non-zero melodic pitch shift
-    float filterMotionAmount = 0.20f;  // Subtle per-step filter cutoff phrasing
-    float panSpread = 0.15f;           // Stereo chop movement
-    float microTimingBiasMs = 0.0f;    // Positive = laid-back behind the beat (Lo-Fi / Boom Bap)
-    float velocityDynamicRange = 0.30f;
+    float defaultSwing = 0.56f;        // 0.50 = straight .. 0.66 = MPC/jazz swing (applied ONLY to offbeats!)
+    float restProbability = 0.12f;     // Subtle intentional breath on rare non-anchor hits
+    float repeatPhraseProb = 0.85f;    // How strongly Bar 1 motif repeats in Bar 3 (A-B-A-C human form!)
+    float reverseProb = 0.02f;         // Tasteful Bar 4 pre-drop reverse swells (NOT random mid-bar chaos)
+    float stutterProb = 0.04f;         // Intentional turnaround double-tap / ratchet (Bar 4 beat 4)
+    float pitchVariationProb = 0.05f;  // Cohesive harmonic pitch (0 st default; subtle octave/turnaround lift at high intensity)
+    float filterMotionAmount = 0.16f;  // Subtle per-step filter cutoff phrasing
+    float panSpread = 0.06f;           // Tight centered punch on main hits
+    float microTimingBiasMs = 0.0f;    // Applied ONLY to offbeats (NEVER delays Beat 1!)
+    float velocityDynamicRange = 0.18f;
 
     bool preferHalfTime = false;
     bool preferDoubleTime = false;
@@ -35,12 +48,11 @@ struct StyleProfile
     bool preferTriplets = false;
     bool fourOnFloorSyncopation = false;
 
-    // Allowed musical pitch shift intervals (semitones) tailored to genre character
+    // Cohesive musical pitch offsets (primarily 0 / octave / 5th when user turns Intensity high)
     std::vector<int> preferredPitchOffsets;
 
-    // Ideal number of active steps per bar (base, scaled by complexity)
-    int minStepsPerBar = 4;
-    int maxStepsPerBar = 10;
+    int minStepsPerBar = 2;
+    int maxStepsPerBar = 6;
 };
 
 class StyleEngine

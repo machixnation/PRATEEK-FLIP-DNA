@@ -12,14 +12,14 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
 
     juce::AudioProcessorValueTreeState::ParameterLayout layout;
 
-    // Core Flip
+    // Core Flip (musical, human MPC sweet-spot defaults!)
     layout.add (std::make_unique<APC> (ParamIDs::style, "Flip Style",
         juce::StringArray { "Boom Bap", "Trap", "Lo-Fi", "House", "Soul Flip", "Jazz Flip", "R&B", "Experimental" }, 0));
-    layout.add (std::make_unique<APF> (ParamIDs::variation, "Variation", juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.65f));
-    layout.add (std::make_unique<APF> (ParamIDs::complexity, "Complexity", juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.70f));
-    layout.add (std::make_unique<APF> (ParamIDs::swing, "Swing", juce::NormalisableRange<float> (0.50f, 0.74f, 0.005f), 0.58f));
-    layout.add (std::make_unique<APF> (ParamIDs::intensity, "Intensity", juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.80f));
-    layout.add (std::make_unique<APF> (ParamIDs::humanize, "Humanize", juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.15f));
+    layout.add (std::make_unique<APF> (ParamIDs::variation, "Variation", juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.45f));
+    layout.add (std::make_unique<APF> (ParamIDs::complexity, "Complexity", juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.42f));
+    layout.add (std::make_unique<APF> (ParamIDs::swing, "Swing", juce::NormalisableRange<float> (0.50f, 0.74f, 0.005f), 0.56f));
+    layout.add (std::make_unique<APF> (ParamIDs::intensity, "Intensity", juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.45f));
+    layout.add (std::make_unique<APF> (ParamIDs::humanize, "Humanize", juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.10f));
     layout.add (std::make_unique<APB> (ParamIDs::halfTime, "Half-Time", false));
     layout.add (std::make_unique<APB> (ParamIDs::doubleTime, "Double-Time", false));
     layout.add (std::make_unique<APB> (ParamIDs::lockRhythm, "Lock Rhythm", false));
@@ -27,13 +27,13 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
     layout.add (std::make_unique<APB> (ParamIDs::originalAudition, "Original / Flipped", false));
     layout.add (std::make_unique<APB> (ParamIDs::autoFade, "Auto Fade", true));
 
-    // Chopping & Key/Pitch
+    // Chopping & Key/Pitch (Smart beat-locked 1/4 chops across 16 MPC pads by default!)
     layout.add (std::make_unique<APC> (ParamIDs::chopMode, "Chop Mode",
-        juce::StringArray { "Transient", "Grid", "Smart", "Phrase", "Manual" }, 0));
+        juce::StringArray { "Transient", "Grid", "Smart", "Phrase", "Manual" }, 2));
     layout.add (std::make_unique<APC> (ParamIDs::gridDivision, "Grid Division",
-        juce::StringArray { "1/4", "1/8", "1/16", "1/32", "1/8T", "1/16T" }, 2));
+        juce::StringArray { "1/4", "1/8", "1/16", "1/32", "1/8T", "1/16T" }, 0));
     layout.add (std::make_unique<APF> (ParamIDs::transientSens, "Transient Sensitivity", juce::NormalisableRange<float> (0.1f, 0.95f, 0.01f), 0.55f));
-    layout.add (std::make_unique<API> (ParamIDs::maxSlices, "Max Slices", 4, 32, 8));
+    layout.add (std::make_unique<API> (ParamIDs::maxSlices, "Max Slices", 4, 32, 16));
     layout.add (std::make_unique<APC> (ParamIDs::targetKey, "Target Key",
         juce::StringArray { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" }, 0));
     layout.add (std::make_unique<APC> (ParamIDs::targetMode, "Target Mode",
@@ -64,12 +64,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
     layout.add (std::make_unique<APF> (ParamIDs::fxFilterDrive, "Master Filter Drive",
         juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.1f));
 
-    // FX: Tape
+    // FX: Tape (clean studio warmth by default — subtle sat, zero intrusive pitch wobble!)
     layout.add (std::make_unique<APB> (ParamIDs::fxTapeEnable, "Tape Enable", true));
-    layout.add (std::make_unique<APF> (ParamIDs::fxTapeSat, "Tape Saturation", juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.22f));
-    layout.add (std::make_unique<APF> (ParamIDs::fxTapeWow, "Tape Wow", juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.10f));
-    layout.add (std::make_unique<APF> (ParamIDs::fxTapeFlutter, "Tape Flutter", juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.06f));
-    layout.add (std::make_unique<APF> (ParamIDs::fxTapeNoise, "Tape Noise", juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.02f));
+    layout.add (std::make_unique<APF> (ParamIDs::fxTapeSat, "Tape Saturation", juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.18f));
+    layout.add (std::make_unique<APF> (ParamIDs::fxTapeWow, "Tape Wow", juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.04f));
+    layout.add (std::make_unique<APF> (ParamIDs::fxTapeFlutter, "Tape Flutter", juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.02f));
+    layout.add (std::make_unique<APF> (ParamIDs::fxTapeNoise, "Tape Noise", juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.00f));
 
     // FX: Dynamics
     layout.add (std::make_unique<APB> (ParamIDs::fxCompEnable, "Compressor Enable", true));

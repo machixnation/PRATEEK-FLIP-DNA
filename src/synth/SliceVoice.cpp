@@ -43,7 +43,8 @@ void SliceVoice::reset()
 void SliceVoice::start (const SampleData& sample,
                         const Slice& slice,
                         const VoiceTriggerParams& params,
-                        uint64_t ageCounter)
+                        uint64_t ageCounter,
+                        const ProcessedSliceAudio* warpedMaster)
 {
     if (sample.isEmpty() || slice.getLengthSamples() <= 0)
     {
@@ -69,11 +70,23 @@ void SliceVoice::start (const SampleData& sample,
     midiNote = params.midiNote;
     chokeGroup = slice.chokeGroup;
     startAge = ageCounter;
-    origSliceStart = slice.startSample;
-    origSliceEnd = slice.endSample;
 
-    // Choose pre-rendered pitch/time-stretched buffer if present; otherwise play raw immutable sample
+    // Direction handling (resolved before setting segment bounds so Forward enables real MPC play-through!)
+    const bool reversed = slice.reverse || (slice.direction == PlaybackDirection::Reverse) || params.eventReverseOverride;
+    directionMode = (slice.direction == PlaybackDirection::PingPong && ! params.eventReverseOverride)
+                  ? PlaybackDirection::PingPong
+                  : (reversed ? PlaybackDirection::Reverse : PlaybackDirection::Forward);
+    loopEnabled = slice.loop;
+
+    const bool mpcPlayThrough = (directionMode == PlaybackDirection::Forward && ! loopEnabled);
+
+    // Choose audio source:
+    // 1. Per-slice custom processedAudio (when slice has individual pitch/stretch override)
+    // 2. Continuous whole-sample warpedMasterAudio (when Host BPM Sync or Global Pitch is active)
+    // 3. Untouched bit-accurate raw sample buffer
     double residualPitchSemitones = static_cast<double> (params.eventPitchOffsetSemitones);
+    const int rawTotalSamples = sample.getNumSamples();
+
     if (slice.processedAudio != nullptr && slice.processedAudio->buffer.getNumSamples() > 0)
     {
         const auto& pBuf = slice.processedAudio->buffer;
@@ -82,9 +95,31 @@ void SliceVoice::start (const SampleData& sample,
         bufTotalSamples = pBuf.getNumSamples();
         segStart = 0;
         segEnd = bufTotalSamples;
+        origSliceStart = slice.startSample;
+        origSliceEnd = slice.endSample;
         sourceSampleRate = slice.processedAudio->sampleRate;
-        // Pre-rendered buffer already baked in slice.pitchSemitones + globalPitchSemitones!
         const double bakedPitch = static_cast<double> (slice.processedAudio->pitchSemitones);
+        const double desiredPitch = static_cast<double> (params.globalPitchSemitones + slice.pitchSemitones + params.eventPitchOffsetSemitones);
+        residualPitchSemitones = desiredPitch - bakedPitch;
+    }
+    else if (warpedMaster != nullptr && warpedMaster->buffer.getNumSamples() > 0 && rawTotalSamples > 0)
+    {
+        const auto& wBuf = warpedMaster->buffer;
+        bufL = wBuf.getReadPointer (0);
+        bufR = wBuf.getReadPointer (wBuf.getNumChannels() > 1 ? 1 : 0);
+        bufTotalSamples = wBuf.getNumSamples();
+        const double scale = static_cast<double> (bufTotalSamples) / static_cast<double> (rawTotalSamples);
+        const int scaledStart = std::clamp (static_cast<int> (std::round (static_cast<double> (slice.startSample) * scale)), 0, std::max (0, bufTotalSamples - 1));
+        const int scaledEnd = std::clamp (static_cast<int> (std::round (static_cast<double> (slice.endSample) * scale)), scaledStart + 1, bufTotalSamples);
+
+        segStart = scaledStart;
+        // Real MPC / Serato Sample Play-Through: play continuously forward until the next chop chokes it!
+        segEnd = mpcPlayThrough ? bufTotalSamples : scaledEnd;
+        origSliceStart = slice.startSample;
+        origSliceEnd = mpcPlayThrough ? rawTotalSamples : slice.endSample;
+        sourceSampleRate = warpedMaster->sampleRate;
+
+        const double bakedPitch = static_cast<double> (warpedMaster->pitchSemitones);
         const double desiredPitch = static_cast<double> (params.globalPitchSemitones + slice.pitchSemitones + params.eventPitchOffsetSemitones);
         residualPitchSemitones = desiredPitch - bakedPitch;
     }
@@ -92,22 +127,18 @@ void SliceVoice::start (const SampleData& sample,
     {
         bufL = sample.buffer.getReadPointer (0);
         bufR = sample.buffer.getReadPointer (sample.getNumChannels() > 1 ? 1 : 0);
-        bufTotalSamples = sample.getNumSamples();
+        bufTotalSamples = rawTotalSamples;
         segStart = std::clamp (slice.startSample, 0, std::max (0, bufTotalSamples - 1));
-        segEnd = std::clamp (slice.endSample, segStart + 1, bufTotalSamples);
+        // Real MPC / Serato Sample Play-Through: play continuously forward until the next chop chokes it!
+        segEnd = mpcPlayThrough ? bufTotalSamples : std::clamp (slice.endSample, segStart + 1, bufTotalSamples);
+        origSliceStart = segStart;
+        origSliceEnd = segEnd;
         sourceSampleRate = sample.sampleRate;
         residualPitchSemitones = static_cast<double> (params.globalPitchSemitones + slice.pitchSemitones + params.eventPitchOffsetSemitones);
     }
 
     const double srRatio = sourceSampleRate / std::max (1.0, hostSampleRate);
     baseIncrement = srRatio * std::pow (2.0, std::clamp (residualPitchSemitones, -24.0, 24.0) / 12.0);
-
-    // Direction handling
-    const bool reversed = slice.reverse || (slice.direction == PlaybackDirection::Reverse) || params.eventReverseOverride;
-    directionMode = (slice.direction == PlaybackDirection::PingPong && ! params.eventReverseOverride)
-                  ? PlaybackDirection::PingPong
-                  : (reversed ? PlaybackDirection::Reverse : PlaybackDirection::Forward);
-    loopEnabled = slice.loop;
 
     if (directionMode == PlaybackDirection::Reverse)
     {
@@ -120,16 +151,15 @@ void SliceVoice::start (const SampleData& sample,
         playDir = 1;
     }
 
-    // Click-free auto-fade length (~3.5 ms, clamped to 1/4 of slice)
+    // Crisp 2.0 ms MPC anti-click auto-fade (keeps drum/piano attacks razor sharp!)
     autoFade = params.autoFadeEnabled;
     const int segLen = std::max (1, segEnd - segStart);
-    autoFadeSamples = std::min (segLen / 4, std::max (16, static_cast<int> (0.0035 * sourceSampleRate)));
+    autoFadeSamples = std::min (segLen / 4, std::max (16, static_cast<int> (0.0020 * sourceSampleRate)));
 
     // Gain & equal-power pan
     const float sliceGain = juce::Decibels::decibelsToGain (std::clamp (slice.gainDb, -36.0f, 12.0f));
     const float vel = std::clamp (params.velocity, 0.05f, 1.0f);
-    // Musical velocity curve (slightly exponential for natural drum/sampler feel)
-    velocityGain = sliceGain * (0.20f + 0.80f * vel * vel);
+    velocityGain = sliceGain * (0.25f + 0.75f * vel * vel);
 
     const float totalPan = std::clamp (slice.pan + params.eventPanOffset, -1.0f, 1.0f);
     const float panAngle = (totalPan + 1.0f) * 0.25f * juce::MathConstants<float>::pi;
@@ -172,7 +202,8 @@ void SliceVoice::start (const SampleData& sample,
     releasing = false;
     quickChoking = false;
     quickChokeGain = 1.0f;
-    quickChokeStep = 1.0f / static_cast<float> (std::max (16, static_cast<int> (0.004 * hostSampleRate)));
+    // Silky 6 ms MPC choke crossfade glues adjacent chops together seamlessly!
+    quickChokeStep = 1.0f / static_cast<float> (std::max (24, static_cast<int> (0.006 * hostSampleRate)));
 }
 
 void SliceVoice::noteOff()

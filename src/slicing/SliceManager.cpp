@@ -271,22 +271,27 @@ SliceBankSnapshotPtr SliceManager::generateSlices (const SampleData& sample,
     }
     else if (config.mode == ChopMode::Smart)
     {
-        // SMART MODE: Align grid steps magnetically to the strongest nearby musical transient
-        // so every chop locks to groove timing while starting cleanly at the true acoustic attack!
-        const double stepBeats = std::max (0.25, getGridDivisionBeats (config.gridDivision));
-        // Auto-adapt step size so whole sample fits comfortably inside maxCount slices
+        // SMART MODE (MPC / Serato Sample Beat-Locked Chopping):
+        // Place chops strictly on musical beat/half-beat/bar boundaries anchored to Bar 1 Beat 1,
+        // and magnetically snap ONLY within a tight ±25 ms window to the strongest acoustic attack
+        // so every pad starts crisp AND stays dead-tight on the musical groove!
+        const double stepBeats = std::max (0.5, getGridDivisionBeats (config.gridDivision));
+        // Auto-adapt step size (0.5, 1.0, 2.0, 4.0 beats) so the musical region fills maxCount cleanly
         const double totalBeats = static_cast<double> (totalSamples) / std::max (1.0, samplesPerBeat);
         double effectiveBeats = stepBeats;
         while (totalBeats / effectiveBeats > static_cast<double> (maxCount) && effectiveBeats < 4.0)
             effectiveBeats *= 2.0;
 
         const double stepSamples = std::max (128.0, samplesPerBeat * effectiveBeats);
-        const double snapWindow = stepSamples * 0.35;
+        // Tight <= 25 ms snap window prevents drifting off-beat (old 35% window could drift >200 ms!)
+        const double snapWindow = std::min (stepSamples * 0.12, 0.025 * sample.sampleRate);
         const auto& transients = sample.analysis.transients;
 
-        const int anchor = ! sample.analysis.downbeatPositions.empty() && sample.analysis.downbeatPositions.front() < static_cast<int> (stepSamples)
-                         ? sample.analysis.downbeatPositions.front()
-                         : sample.analysis.firstNonSilentSample;
+        int anchor = sample.analysis.firstNonSilentSample;
+        if (! sample.analysis.downbeatPositions.empty() && sample.analysis.downbeatPositions.front() < static_cast<int> (samplesPerBeat))
+            anchor = sample.analysis.downbeatPositions.front();
+        else if (! sample.analysis.beatPositions.empty() && sample.analysis.beatPositions.front() < static_cast<int> (samplesPerBeat * 0.5))
+            anchor = sample.analysis.beatPositions.front();
 
         for (int i = 0; i < maxCount; ++i)
         {
@@ -302,7 +307,7 @@ SliceBankSnapshotPtr SliceManager::generateSlices (const SampleData& sample,
                 if (dist <= snapWindow)
                 {
                     const float proximity = 1.0f - static_cast<float> (dist / std::max (1.0, snapWindow));
-                    const float score = t.strength * 0.7f + proximity * 0.3f;
+                    const float score = t.strength * 0.65f + proximity * 0.35f;
                     if (score > bestScore)
                     {
                         bestScore = score;
@@ -310,7 +315,7 @@ SliceBankSnapshotPtr SliceManager::generateSlices (const SampleData& sample,
                     }
                 }
             }
-            starts.push_back (config.snapToZeroCrossing ? findNearestZeroCrossing (sample, chosen, 96) : chosen);
+            starts.push_back (config.snapToZeroCrossing ? findNearestZeroCrossing (sample, chosen, 64) : chosen);
         }
     }
     else if (config.mode == ChopMode::MusicalPhrase)

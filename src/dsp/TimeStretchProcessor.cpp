@@ -196,10 +196,12 @@ juce::AudioBuffer<float> TimeStretchProcessor::processPhaseVocoder (const juce::
     const double pvStretch = timeRatio * pitchFactor;
     const int finalTargetSamples = std::max (1, static_cast<int> (std::round (static_cast<double> (inSamples) * timeRatio)));
 
-    const int fftOrder = (quality == StretchQuality::HighQuality && inSamples >= 4096) ? 12 : 10;
+    const int fftOrder = (quality == StretchQuality::HighQuality && inSamples >= 4096) ? 12
+                       : (inSamples >= 2048 ? 11 : 10);
     const int fftSize = 1 << fftOrder;
     const int numBins = fftSize / 2 + 1;
-    const int synHop = (quality == StretchQuality::HighQuality) ? (fftSize / 8) : (fftSize / 4);
+    // 8x overlap (hop = fftSize / 8) gives dramatically cleaner, metallic-free chords & transients!
+    const int synHop = fftSize / 8;
     const double anaHopDouble = static_cast<double> (synHop) / pvStretch;
 
     juce::dsp::FFT fft (fftOrder);
@@ -229,13 +231,18 @@ juce::AudioBuffer<float> TimeStretchProcessor::processPhaseVocoder (const juce::
     std::vector<std::complex<float>> freqBuf (static_cast<size_t> (fftSize));
     std::vector<std::complex<float>> timeOut (static_cast<size_t> (fftSize));
 
-    std::vector<float> prevAnaPhase (static_cast<size_t> (numBins), 0.0f);
-    std::vector<float> synPhase (static_cast<size_t> (numBins), 0.0f);
-    std::vector<float> mag (static_cast<size_t> (numBins), 0.0f);
-    std::vector<float> prevMag (static_cast<size_t> (numBins), 0.0f);
-    std::vector<float> anaPhase (static_cast<size_t> (numBins), 0.0f);
+    // Per-channel analysis buffers so all channels process in lockstep per frame with IDENTICAL phase rotation!
+    std::vector<std::vector<float>> chMag (static_cast<size_t> (numChannels), std::vector<float> (static_cast<size_t> (numBins), 0.0f));
+    std::vector<std::vector<float>> chAnaPhase (static_cast<size_t> (numChannels), std::vector<float> (static_cast<size_t> (numBins), 0.0f));
+
+    // Linked-stereo mono reference phase state (guarantees 100% preserved L/R stereo imaging!)
+    std::vector<float> monoMag (static_cast<size_t> (numBins), 0.0f);
+    std::vector<float> monoAnaPhase (static_cast<size_t> (numBins), 0.0f);
+    std::vector<float> prevMonoAnaPhase (static_cast<size_t> (numBins), 0.0f);
+    std::vector<float> monoSynPhase (static_cast<size_t> (numBins), 0.0f);
+    std::vector<float> newMonoSynPhase (static_cast<size_t> (numBins), 0.0f);
+    std::vector<float> deltaPhi (static_cast<size_t> (numBins), 0.0f);
     std::vector<float> envOrig (static_cast<size_t> (numBins), 1.0f);
-    std::vector<float> newSynPhase (static_cast<size_t> (numBins), 0.0f);
     std::vector<int> peakBins;
     peakBins.reserve (static_cast<size_t> (numBins / 4));
 
@@ -278,45 +285,122 @@ juce::AudioBuffer<float> TimeStretchProcessor::processPhaseVocoder (const juce::
         {
             const float avg = 0.25f * (fluxHist[static_cast<size_t> (f - 2)] + fluxHist[static_cast<size_t> (f - 1)]
                                      + fluxHist[static_cast<size_t> (f)] + fluxHist[static_cast<size_t> (f + 1)]);
-            if (fluxHist[static_cast<size_t> (f)] > 0.55f && fluxHist[static_cast<size_t> (f)] > avg * 1.45f)
+            if (fluxHist[static_cast<size_t> (f)] > 0.45f && fluxHist[static_cast<size_t> (f)] > avg * 1.40f)
                 isTransientFrame[static_cast<size_t> (f)] = true;
         }
     }
 
-    for (int ch = 0; ch < numChannels; ++ch)
+    const float anaHopF = static_cast<float> (anaHopDouble);
+    const float synHopF = static_cast<float> (synHop);
+
+    for (int f = 0; f < numFrames; ++f)
     {
-        const auto* src = input.getReadPointer (ch);
-        auto* dst = pvOut.getWritePointer (ch);
+        const int anaPos = static_cast<int> (std::round (static_cast<double> (f) * anaHopDouble));
+        const int synPos = f * synHop;
 
-        std::fill (prevAnaPhase.begin(), prevAnaPhase.end(), 0.0f);
-        std::fill (synPhase.begin(), synPhase.end(), 0.0f);
-        std::fill (prevMag.begin(), prevMag.end(), 0.0f);
+        // 1. Analyze every channel & build coherent complex mono reference
+        std::fill (monoMag.begin(), monoMag.end(), 0.0f);
+        std::vector<std::complex<float>> monoSpec (static_cast<size_t> (numBins), { 0.0f, 0.0f });
 
-        for (int f = 0; f < numFrames; ++f)
+        for (int ch = 0; ch < numChannels; ++ch)
         {
-            const int anaPos = static_cast<int> (std::round (static_cast<double> (f) * anaHopDouble));
-            const int synPos = f * synHop;
-
+            const auto* src = input.getReadPointer (ch);
             for (int i = 0; i < fftSize; ++i)
             {
                 const int idx = anaPos + i - pad;
                 const float sample = (idx >= 0 && idx < inSamples) ? src[idx] : 0.0f;
                 timeIn[static_cast<size_t> (i)] = { sample * window[static_cast<size_t> (i)], 0.0f };
             }
-
             fft.perform (timeIn.data(), freqBuf.data(), false);
 
             for (int b = 0; b < numBins; ++b)
             {
-                mag[static_cast<size_t> (b)] = std::abs (freqBuf[static_cast<size_t> (b)]);
-                anaPhase[static_cast<size_t> (b)] = std::arg (freqBuf[static_cast<size_t> (b)]);
+                const auto cVal = freqBuf[static_cast<size_t> (b)];
+                chMag[static_cast<size_t> (ch)][static_cast<size_t> (b)] = std::abs (cVal);
+                chAnaPhase[static_cast<size_t> (ch)][static_cast<size_t> (b)] = std::arg (cVal);
+                monoSpec[static_cast<size_t> (b)] += cVal;
+            }
+        }
+
+        for (int b = 0; b < numBins; ++b)
+        {
+            monoMag[static_cast<size_t> (b)] = std::abs (monoSpec[static_cast<size_t> (b)]);
+            monoAnaPhase[static_cast<size_t> (b)] = std::arg (monoSpec[static_cast<size_t> (b)]);
+        }
+
+        // 2. Compute Linked-Stereo Laroche-Dolson Identity Phase Locking ONCE from mono reference
+        if (f == 0 || isTransientFrame[static_cast<size_t> (f)])
+        {
+            for (int b = 0; b < numBins; ++b)
+            {
+                monoSynPhase[static_cast<size_t> (b)] = monoAnaPhase[static_cast<size_t> (b)];
+                deltaPhi[static_cast<size_t> (b)] = 0.0f;
+            }
+        }
+        else
+        {
+            peakBins.clear();
+            for (int b = 2; b < numBins - 2; ++b)
+            {
+                const float m = monoMag[static_cast<size_t> (b)];
+                if (m >= monoMag[static_cast<size_t> (b - 1)] && m >= monoMag[static_cast<size_t> (b + 1)]
+                    && m >= monoMag[static_cast<size_t> (b - 2)] && m >= monoMag[static_cast<size_t> (b + 2)])
+                {
+                    peakBins.push_back (b);
+                }
             }
 
-            // Optional Formant Preservation when pitch shifting:
-            // Because we will resample by (1 / pitchFactor) afterward, a bin at frequency f
-            // will move to frequency (f * pitchFactor). To keep the original vocal/instrument
-            // formant envelope anchored at f * pitchFactor, we shape magnitudes by:
-            // env(b * pitchFactor) / env(b).
+            auto advanceBinPhase = [&] (int b) -> float
+            {
+                const float expectedAdv = twoPi * static_cast<float> (b) * anaHopF / static_cast<float> (fftSize);
+                const float phaseDiff = monoAnaPhase[static_cast<size_t> (b)] - prevMonoAnaPhase[static_cast<size_t> (b)];
+                const float dev = wrapPhase (phaseDiff - expectedAdv);
+                const float trueFreq = (expectedAdv + dev) / std::max (1.0e-5f, anaHopF);
+                return wrapPhase (monoSynPhase[static_cast<size_t> (b)] + trueFreq * synHopF);
+            };
+
+            if (peakBins.empty())
+            {
+                for (int b = 0; b < numBins; ++b)
+                    newMonoSynPhase[static_cast<size_t> (b)] = advanceBinPhase (b);
+            }
+            else
+            {
+                for (int pk : peakBins)
+                    newMonoSynPhase[static_cast<size_t> (pk)] = advanceBinPhase (pk);
+
+                size_t peakCursor = 0;
+                for (int b = 0; b < numBins; ++b)
+                {
+                    while (peakCursor + 1 < peakBins.size()
+                           && std::abs (peakBins[peakCursor + 1] - b) <= std::abs (peakBins[peakCursor] - b))
+                    {
+                        ++peakCursor;
+                    }
+                    const int nearestPeak = peakBins[peakCursor];
+                    if (b != nearestPeak)
+                    {
+                        const float rotation = newMonoSynPhase[static_cast<size_t> (nearestPeak)] - monoAnaPhase[static_cast<size_t> (nearestPeak)];
+                        newMonoSynPhase[static_cast<size_t> (b)] = wrapPhase (monoAnaPhase[static_cast<size_t> (b)] + rotation);
+                    }
+                }
+            }
+            monoSynPhase.swap (newMonoSynPhase);
+
+            // Common phase rotation applied identically to L & R -> preserves 100% of inter-channel phase!
+            for (int b = 0; b < numBins; ++b)
+                deltaPhi[static_cast<size_t> (b)] = wrapPhase (monoSynPhase[static_cast<size_t> (b)] - monoAnaPhase[static_cast<size_t> (b)]);
+        }
+
+        prevMonoAnaPhase = monoAnaPhase;
+
+        // 3. Reconstruct each channel using the shared phase rotation (zero hollow stereo phasing!)
+        for (int ch = 0; ch < numChannels; ++ch)
+        {
+            auto& mag = chMag[static_cast<size_t> (ch)];
+            const auto& anaPhase = chAnaPhase[static_cast<size_t> (ch)];
+            auto* dst = pvOut.getWritePointer (ch);
+
             if (preserveFormants && std::abs (pitchSemitones) > 0.1)
             {
                 computeSpectralEnvelope (mag, envOrig, formantSmoothRadius);
@@ -348,86 +432,21 @@ juce::AudioBuffer<float> TimeStretchProcessor::processPhaseVocoder (const juce::
                 }
             }
 
-            if (f == 0 || isTransientFrame[static_cast<size_t> (f)])
-            {
-                // Transient phase reset: lock synthesis phases directly to analysis phases
-                for (int b = 0; b < numBins; ++b)
-                    synPhase[static_cast<size_t> (b)] = anaPhase[static_cast<size_t> (b)];
-            }
-            else
-            {
-                // Laroche-Dolson Identity Phase Locking:
-                // 1. Find spectral magnitude peaks
-                peakBins.clear();
-                for (int b = 2; b < numBins - 2; ++b)
-                {
-                    const float m = mag[static_cast<size_t> (b)];
-                    if (m >= mag[static_cast<size_t> (b - 1)] && m >= mag[static_cast<size_t> (b + 1)]
-                        && m >= mag[static_cast<size_t> (b - 2)] && m >= mag[static_cast<size_t> (b + 2)])
-                    {
-                        peakBins.push_back (b);
-                    }
-                }
-
-                // 2. Advance peak phases via true instantaneous frequency
-                const float anaHopF = static_cast<float> (anaHopDouble);
-                const float synHopF = static_cast<float> (synHop);
-
-                auto advanceBinPhase = [&] (int b) -> float
-                {
-                    const float expectedAdv = twoPi * static_cast<float> (b) * anaHopF / static_cast<float> (fftSize);
-                    const float phaseDiff = anaPhase[static_cast<size_t> (b)] - prevAnaPhase[static_cast<size_t> (b)];
-                    const float dev = wrapPhase (phaseDiff - expectedAdv);
-                    const float trueFreq = (expectedAdv + dev) / std::max (1.0e-5f, anaHopF);
-                    return wrapPhase (synPhase[static_cast<size_t> (b)] + trueFreq * synHopF);
-                };
-
-                if (peakBins.empty())
-                {
-                    for (int b = 0; b < numBins; ++b)
-                        newSynPhase[static_cast<size_t> (b)] = advanceBinPhase (b);
-                }
-                else
-                {
-                    // Update each peak bin independently, then lock neighboring bins to their nearest peak
-                    for (int pk : peakBins)
-                        newSynPhase[static_cast<size_t> (pk)] = advanceBinPhase (pk);
-
-                    size_t peakCursor = 0;
-                    for (int b = 0; b < numBins; ++b)
-                    {
-                        while (peakCursor + 1 < peakBins.size()
-                               && std::abs (peakBins[peakCursor + 1] - b) <= std::abs (peakBins[peakCursor] - b))
-                        {
-                            ++peakCursor;
-                        }
-                        const int nearestPeak = peakBins[peakCursor];
-                        if (b != nearestPeak)
-                        {
-                            const float rotation = newSynPhase[static_cast<size_t> (nearestPeak)] - anaPhase[static_cast<size_t> (nearestPeak)];
-                            newSynPhase[static_cast<size_t> (b)] = wrapPhase (anaPhase[static_cast<size_t> (b)] + rotation);
-                        }
-                    }
-                }
-                synPhase.swap (newSynPhase);
-            }
-
-            prevAnaPhase = anaPhase;
-
-            // Reconstruct Hermitian-symmetric complex spectrum
-            freqBuf[0] = { mag[0] * std::cos (synPhase[0]), 0.0f };
-            freqBuf[static_cast<size_t> (fftSize / 2)] = { mag[static_cast<size_t> (fftSize / 2)] * std::cos (synPhase[static_cast<size_t> (fftSize / 2)]), 0.0f };
+            const float p0 = anaPhase[0] + deltaPhi[0];
+            const float pNyq = anaPhase[static_cast<size_t> (fftSize / 2)] + deltaPhi[static_cast<size_t> (fftSize / 2)];
+            freqBuf[0] = { mag[0] * std::cos (p0), 0.0f };
+            freqBuf[static_cast<size_t> (fftSize / 2)] = { mag[static_cast<size_t> (fftSize / 2)] * std::cos (pNyq), 0.0f };
             for (int b = 1; b < fftSize / 2; ++b)
             {
-                const float r = mag[static_cast<size_t> (b)] * std::cos (synPhase[static_cast<size_t> (b)]);
-                const float im = mag[static_cast<size_t> (b)] * std::sin (synPhase[static_cast<size_t> (b)]);
+                const float ph = anaPhase[static_cast<size_t> (b)] + deltaPhi[static_cast<size_t> (b)];
+                const float r = mag[static_cast<size_t> (b)] * std::cos (ph);
+                const float im = mag[static_cast<size_t> (b)] * std::sin (ph);
                 freqBuf[static_cast<size_t> (b)] = { r, im };
                 freqBuf[static_cast<size_t> (fftSize - b)] = { r, -im };
             }
 
             fft.perform (freqBuf.data(), timeOut.data(), true);
 
-            // Overlap-add with synthesis Hann window (centered around pad)
             for (int i = 0; i < fftSize; ++i)
             {
                 const int outIdx = synPos + i - pad;

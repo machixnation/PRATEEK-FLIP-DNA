@@ -24,7 +24,8 @@
 namespace flipdna
 {
 
-class MainProcessor : public juce::AudioProcessor
+class MainProcessor : public juce::AudioProcessor,
+                      private juce::AsyncUpdater
 {
 public:
     MainProcessor();
@@ -68,6 +69,7 @@ public:
     // --- Overrides for BPM & Key ---
     void setBpmOverride (double bpm);
     void clearBpmOverride();
+    double getSampleBpm() const noexcept;
     double getEffectiveBpm() const noexcept;
     bool hasBpmOverride() const noexcept { return bpmOverrideActive.load (std::memory_order_relaxed); }
 
@@ -163,6 +165,7 @@ public:
     const PresetManager& getPresetManager() const noexcept { return presetManager; }
 
 private:
+    void handleAsyncUpdate() override;
     void bumpUiVersion() noexcept { uiStateVersion.fetch_add (1, std::memory_order_relaxed); }
     FlipRequest buildFlipRequest() const;
     double computeGlobalTimeStretchRatio (const SampleData& sample, double targetBpm) const;
@@ -177,6 +180,7 @@ private:
     HarmonicMidiEngine harmonicMidiEngine;
     SliceManager sliceManager;
     PitchShiftProcessor pitchShiftProcessor;
+    TimeStretchProcessor masterStretchProcessor;
     VoiceManager voiceManager;
     ChordAuditionSynth chordAuditionSynth;
     EffectsProcessor effectsProcessor;
@@ -189,14 +193,16 @@ private:
     std::shared_ptr<const HarmonicAnalysisOutput> harmonicAnalysis;
     juce::String lastErrorMessage;
 
-    // Background worker pool for sample loading, analysis, and slice pre-stretching
+    // Background worker pool for sample loading, analysis, and master sample warping
     juce::ThreadPool workerPool { 2 };
     std::shared_ptr<std::atomic<bool>> activeJobCancel;
     std::atomic<bool> analyzingFlag { false };
 
     // Audio-thread playback state (never locked)
     double currentSampleRate = 44100.0;
-    double lastHostBpm = 90.0;
+    std::atomic<double> lastHostBpm { 90.0 };
+    std::atomic<bool> hostBpmReceived { false };
+    std::atomic<double> lastWarpedTargetBpm { 0.0 };
     double internalBeatPos = 0.0;
     bool wasHostPlaying = false;
     bool wasAuditionPlaying = false;

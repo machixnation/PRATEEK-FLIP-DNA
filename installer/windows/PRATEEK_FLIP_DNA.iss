@@ -1,11 +1,11 @@
 ; ============================================================================
-; PRATEEK FLIP DNA v1.0.0 — All-in-One Windows x64 Setup Wizard (Inno Setup 6)
+; PRATEEK FLIP DNA v1.1.0 — All-in-One Windows x64 Setup Wizard (Inno Setup 6)
 ; Bundles: 64-bit VST3 Plug-in + Standalone App + Documentation
-; Produces: dist\PRATEEK_FLIP_DNA_1.0.0_Windows_Setup.exe
+; Produces: dist\PRATEEK_FLIP_DNA_1.1.0_Windows_Setup.exe
 ; ============================================================================
 
 #define AppName      "PRATEEK FLIP DNA"
-#define AppVersion   "1.0.0"
+#define AppVersion   "1.1.0"
 #define AppPublisher "Prateek Audio Labs"
 #define AppExeName   "PRATEEK FLIP DNA.exe"
 

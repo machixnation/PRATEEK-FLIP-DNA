@@ -26,179 +26,213 @@ StyleProfile StyleEngine::getProfile (FlipStyle style)
     switch (style)
     {
         case FlipStyle::BoomBap:
-            // Classic 90s MPC boom-bap: punchy beat 1, pushed 2&, heavy 3, pickup 4&
-            p.barAWeights = { 1.00f, 0.05f, 0.45f, 0.15f,  0.75f, 0.10f, 0.55f, 0.28f,
-                              0.92f, 0.08f, 0.62f, 0.20f,  0.72f, 0.12f, 0.65f, 0.35f };
-            p.barBWeights = { 0.96f, 0.08f, 0.50f, 0.25f,  0.70f, 0.12f, 0.60f, 0.22f,
-                              0.88f, 0.18f, 0.45f, 0.38f,  0.78f, 0.25f, 0.72f, 0.48f };
-            p.defaultSwing = 0.60f;
-            p.restProbability = 0.22f;
-            p.repeatPhraseProb = 0.76f;
-            p.reverseProb = 0.07f;
-            p.stutterProb = 0.08f;
-            p.pitchVariationProb = 0.22f;
-            p.filterMotionAmount = 0.24f;
-            p.panSpread = 0.12f;
-            p.microTimingBiasMs = 8.0f;
-            p.velocityDynamicRange = 0.32f;
-            p.preferredPitchOffsets = { 0, 0, 0, -2, -5, 5, 7, -12 };
-            p.minStepsPerBar = 5;
-            p.maxStepsPerBar = 9;
+            // Authentic 90s MPC 2000XL / J Dilla / 9th Wonder / DJ Premier sample chopping:
+            // Strong beat-1 anchor, iconic 2& / 4& pushes, repeating hook chops, seamless choke flow!
+            p.grooveTemplates = {
+                // Tier 0 (Spacious / Classic 2-3 chop head-nod)
+                { { 0.0, 2.0, 3.5 },           { 0.0, 1.5, 2.0 },           { 0.0, 1.5, 2.0, 3.5 },       0.995f, 0 },
+                { { 0.0, 1.5, 2.0 },           { 0.0, 2.0, 3.0 },           { 0.0, 1.5, 2.0, 3.5 },       0.995f, 0 },
+                // Tier 1 (Golden Era MPC Sweet Spot — 4 chops per bar)
+                { { 0.0, 1.5, 2.0, 3.5 },      { 0.0, 1.0, 2.0, 3.5 },      { 0.0, 1.5, 2.0, 3.0, 3.5 },  0.995f, 1 },
+                { { 0.0, 1.0, 2.0, 3.0 },      { 0.0, 1.0, 2.5, 3.0 },      { 0.0, 1.0, 2.0, 3.0, 3.5 },  0.995f, 1 },
+                { { 0.0, 1.0, 2.5, 3.0 },      { 0.0, 1.5, 2.0, 3.0 },      { 0.0, 1.0, 2.5, 3.5 },       0.995f, 1 },
+                // Tier 2 (Active MPC finger-drumming — 5 chops per bar)
+                { { 0.0, 0.5, 1.0, 2.0, 3.5 }, { 0.0, 1.5, 2.0, 3.0, 3.5 }, { 0.0, 0.5, 1.0, 2.0, 3.0, 3.5 }, 0.995f, 2 },
+                { { 0.0, 1.0, 1.5, 2.5, 3.0 }, { 0.0, 1.0, 2.0, 2.5, 3.5 }, { 0.0, 1.0, 1.5, 2.0, 3.5 },  0.995f, 2 }
+            };
+            p.defaultSwing = 0.58f;
+            p.restProbability = 0.06f;
+            p.repeatPhraseProb = 0.90f;
+            p.reverseProb = 0.03f;       // Bar 4 pre-drop swell only when intensity > 0.65
+            p.stutterProb = 0.05f;       // Clean Bar 4 beat-4 double-tap pickup
+            p.pitchVariationProb = 0.04f;// Keep harmony pure & authentic!
+            p.filterMotionAmount = 0.14f;
+            p.panSpread = 0.04f;
+            p.microTimingBiasMs = 4.0f;  // Subtle offbeat pocket ONLY (Beat 1 stays 0.000!)
+            p.velocityDynamicRange = 0.16f;
+            p.preferredPitchOffsets = { 0, 0, 0, -12 };
+            p.minStepsPerBar = 3;
+            p.maxStepsPerBar = 5;
             break;
 
         case FlipStyle::Trap:
-            // Half-time dramatic anchors + bar-end 1/32 ratchets + dark minor pitch drops
-            p.barAWeights = { 1.00f, 0.04f, 0.22f, 0.35f,  0.42f, 0.05f, 0.65f, 0.12f,
-                              0.88f, 0.05f, 0.38f, 0.18f,  0.52f, 0.20f, 0.48f, 0.45f };
-            p.barBWeights = { 0.96f, 0.05f, 0.30f, 0.42f,  0.35f, 0.08f, 0.62f, 0.15f,
-                              0.85f, 0.10f, 0.32f, 0.45f,  0.65f, 0.55f, 0.72f, 0.68f };
-            p.defaultSwing = 0.51f;
-            p.restProbability = 0.34f;
-            p.repeatPhraseProb = 0.68f;
-            p.reverseProb = 0.16f;
-            p.stutterProb = 0.36f;
-            p.pitchVariationProb = 0.42f;
-            p.filterMotionAmount = 0.34f;
-            p.panSpread = 0.22f;
+            // Modern Metro Boomin / Southside / Cubeatz dark hypnotic sample flips:
+            // Spacious half-time 2-beat & dotted-quarter anchors + crisp Bar 4 turnaround double-tap!
+            p.grooveTemplates = {
+                // Tier 0 (Ultra-spacious dark loop — lets 808s and hi-hats own the pocket)
+                { { 0.0, 2.0 },                { 0.0, 2.0 },                { 0.0, 2.0, 3.5 },            0.995f, 0 },
+                { { 0.0, 1.5, 3.0 },           { 0.0, 2.0 },                { 0.0, 1.5, 3.0, 3.5 },       0.995f, 0 },
+                // Tier 1 (Classic Dark Trap Chop Bounce)
+                { { 0.0, 2.0, 3.5 },           { 0.0, 1.5, 2.0 },           { 0.0, 2.0, 3.0, 3.5 },       0.995f, 1 },
+                { { 0.0, 1.5, 2.0, 3.0 },      { 0.0, 2.0, 3.5 },           { 0.0, 1.5, 2.0, 3.5 },       0.995f, 1 },
+                // Tier 2 (Energetic Trap Chop with tight bar-end pickup)
+                { { 0.0, 0.75, 2.0, 3.5 },     { 0.0, 1.5, 2.0, 3.0 },      { 0.0, 0.75, 2.0, 3.0, 3.5 }, 0.995f, 2 }
+            };
+            p.defaultSwing = 0.50f; // Crisp straight Trap grid!
+            p.restProbability = 0.08f;
+            p.repeatPhraseProb = 0.88f;
+            p.reverseProb = 0.14f;  // Iconic dark Trap Bar-4 reverse swell into Beat 1!
+            p.stutterProb = 0.28f;  // Clean bar-end triplet/16th trap chop repeat
+            p.pitchVariationProb = 0.22f; // Cohesive -12 octave dark bar drops
+            p.filterMotionAmount = 0.22f;
+            p.panSpread = 0.08f;
             p.microTimingBiasMs = 0.0f;
-            p.velocityDynamicRange = 0.38f;
+            p.velocityDynamicRange = 0.18f;
             p.preferHalfTime = true;
             p.preferTriplets = true;
-            p.preferredPitchOffsets = { 0, 0, -12, -5, -2, 1, 7, -7 };
-            p.minStepsPerBar = 4;
-            p.maxStepsPerBar = 9;
+            p.preferredPitchOffsets = { 0, -12, -12, 12 };
+            p.minStepsPerBar = 2;
+            p.maxStepsPerBar = 4;
             break;
 
         case FlipStyle::LoFi:
-            // Laid-back pocket, generous space, warm filtered nostalgia, subtle harmonic drift
-            p.barAWeights = { 0.95f, 0.02f, 0.35f, 0.08f,  0.60f, 0.04f, 0.42f, 0.25f,
-                              0.82f, 0.03f, 0.48f, 0.10f,  0.55f, 0.06f, 0.46f, 0.18f };
-            p.barBWeights = { 0.92f, 0.04f, 0.30f, 0.12f,  0.58f, 0.06f, 0.50f, 0.28f,
-                              0.75f, 0.08f, 0.40f, 0.16f,  0.62f, 0.10f, 0.52f, 0.24f };
+            // Nujabes / Jinsang / Knxwledge warm, unhurried, lush chord-holding flips:
+            // Generous 1.5–2 beat holds so vinyl chords bloom naturally!
+            p.grooveTemplates = {
+                { { 0.0, 2.0 },                { 0.0, 2.0 },                { 0.0, 1.5, 2.5 },            0.995f, 0 },
+                { { 0.0, 1.5, 2.5 },           { 0.0, 2.0 },                { 0.0, 1.5, 2.5, 3.5 },       0.995f, 1 },
+                { { 0.0, 1.0, 2.5 },           { 0.0, 2.0, 3.5 },           { 0.0, 1.0, 2.0, 3.5 },       0.995f, 1 },
+                { { 0.0, 1.5, 2.0, 3.5 },      { 0.0, 1.5, 2.5 },           { 0.0, 1.0, 2.5, 3.5 },       0.995f, 2 }
+            };
             p.defaultSwing = 0.59f;
-            p.restProbability = 0.36f;
-            p.repeatPhraseProb = 0.80f;
-            p.reverseProb = 0.10f;
-            p.stutterProb = 0.04f;
-            p.pitchVariationProb = 0.18f;
-            p.filterMotionAmount = 0.42f;
-            p.panSpread = 0.18f;
-            p.microTimingBiasMs = 16.0f;
-            p.velocityDynamicRange = 0.34f;
+            p.restProbability = 0.05f;
+            p.repeatPhraseProb = 0.92f;
+            p.reverseProb = 0.04f;
+            p.stutterProb = 0.02f;
+            p.pitchVariationProb = 0.04f;
+            p.filterMotionAmount = 0.26f;
+            p.panSpread = 0.06f;
+            p.microTimingBiasMs = 7.0f; // Warm lazy pocket on offbeats ONLY (Beat 1 stays 0.000!)
+            p.velocityDynamicRange = 0.16f;
             p.preferLongPhrases = true;
-            p.preferredPitchOffsets = { 0, 0, 0, -2, 3, -5, 7 };
-            p.minStepsPerBar = 3;
-            p.maxStepsPerBar = 7;
+            p.preferredPitchOffsets = { 0, 0, -12 };
+            p.minStepsPerBar = 2;
+            p.maxStepsPerBar = 4;
             break;
 
         case FlipStyle::House:
-            // Four-on-the-floor compatible French/disco-house offbeat syncopation + hypnotic hooks
-            p.barAWeights = { 0.95f, 0.10f, 0.82f, 0.35f,  0.62f, 0.15f, 0.86f, 0.42f,
-                              0.92f, 0.12f, 0.80f, 0.38f,  0.68f, 0.18f, 0.88f, 0.48f };
-            p.barBWeights = { 0.95f, 0.15f, 0.84f, 0.45f,  0.66f, 0.18f, 0.88f, 0.44f,
-                              0.90f, 0.22f, 0.78f, 0.50f,  0.74f, 0.32f, 0.92f, 0.58f };
-            p.defaultSwing = 0.55f;
-            p.restProbability = 0.14f;
-            p.repeatPhraseProb = 0.84f;
-            p.reverseProb = 0.06f;
-            p.stutterProb = 0.14f;
-            p.pitchVariationProb = 0.24f;
-            p.filterMotionAmount = 0.48f;
-            p.panSpread = 0.24f;
-            p.microTimingBiasMs = -2.0f;
-            p.velocityDynamicRange = 0.24f;
+            // Daft Punk / French Touch / Kaytranada / Disclosure sample-house hooks:
+            // Tight pumping offbeat groove that locks like glue to a 4-on-the-floor kick!
+            p.grooveTemplates = {
+                { { 0.0, 1.5, 2.0, 3.5 },           { 0.0, 1.5, 2.0, 3.0 },           { 0.0, 1.5, 2.0, 3.0, 3.5 },      0.92f, 0 },
+                { { 0.0, 0.75, 1.5, 2.0, 3.0, 3.5 },{ 0.0, 1.0, 2.0, 2.75, 3.5 },     { 0.0, 0.75, 1.5, 2.0, 3.0, 3.5 },0.90f, 1 },
+                { { 0.0, 1.0, 2.0, 2.75, 3.5 },     { 0.0, 0.75, 1.5, 2.5, 3.5 },     { 0.0, 1.0, 2.0, 3.0, 3.5 },      0.90f, 1 },
+                { { 0.0, 0.5, 1.5, 2.0, 2.5, 3.5 }, { 0.0, 0.75, 1.5, 2.0, 3.0, 3.5 },{ 0.0, 0.5, 1.0, 2.0, 3.0, 3.5 }, 0.88f, 2 }
+            };
+            p.defaultSwing = 0.54f;
+            p.restProbability = 0.04f;
+            p.repeatPhraseProb = 0.92f;
+            p.reverseProb = 0.04f;
+            p.stutterProb = 0.14f; // Classic French-House Bar-4 disco repeat!
+            p.pitchVariationProb = 0.08f;
+            p.filterMotionAmount = 0.42f; // Iconic Bar-4 low-pass filter sweep open!
+            p.panSpread = 0.10f;
+            p.microTimingBiasMs = 0.0f;
+            p.velocityDynamicRange = 0.14f;
             p.fourOnFloorSyncopation = true;
-            p.preferredPitchOffsets = { 0, 0, 0, 5, 7, 12, -5 };
-            p.minStepsPerBar = 6;
-            p.maxStepsPerBar = 12;
+            p.preferredPitchOffsets = { 0, 0, 12, -12 };
+            p.minStepsPerBar = 4;
+            p.maxStepsPerBar = 6;
             break;
 
         case FlipStyle::SoulFlip:
-            // Expressive phrase-preserving soul chops, pushed anticipations, uplifting pitch lifts
-            p.barAWeights = { 1.00f, 0.04f, 0.32f, 0.18f,  0.72f, 0.08f, 0.62f, 0.34f,
-                              0.86f, 0.06f, 0.52f, 0.22f,  0.64f, 0.10f, 0.58f, 0.42f };
-            p.barBWeights = { 0.94f, 0.06f, 0.40f, 0.26f,  0.76f, 0.10f, 0.58f, 0.30f,
-                              0.84f, 0.12f, 0.56f, 0.28f,  0.70f, 0.18f, 0.66f, 0.52f };
+            // Kanye West / Just Blaze / Alchemist / Heatmakerz chipmunk & classic soul flips:
+            // Singing vocal/horn phrases with iconic "chop-chop-HOLD" hooks!
+            p.grooveTemplates = {
+                { { 0.0, 2.0 },                { 0.0, 1.5, 2.0 },           { 0.0, 2.0, 3.5 },            0.995f, 0 },
+                { { 0.0, 0.5, 1.0, 2.0 },      { 0.0, 1.5, 2.0, 3.0 },      { 0.0, 0.5, 1.0, 2.0, 3.5 },  0.995f, 1 },
+                { { 0.0, 1.0, 2.0, 3.5 },      { 0.0, 1.5, 2.0, 3.0 },      { 0.0, 1.0, 2.0, 3.0, 3.5 },  0.995f, 1 },
+                { { 0.0, 1.5, 2.0, 3.0 },      { 0.0, 1.0, 2.0, 3.0 },      { 0.0, 1.5, 2.0, 3.5 },       0.995f, 1 },
+                { { 0.0, 0.5, 1.0, 2.0, 3.0 }, { 0.0, 1.0, 2.0, 2.5, 3.5 }, { 0.0, 0.5, 1.0, 2.0, 3.5 },  0.995f, 2 }
+            };
             p.defaultSwing = 0.57f;
-            p.restProbability = 0.24f;
-            p.repeatPhraseProb = 0.62f;
-            p.reverseProb = 0.08f;
-            p.stutterProb = 0.06f;
-            p.pitchVariationProb = 0.36f;
-            p.filterMotionAmount = 0.18f;
-            p.panSpread = 0.14f;
-            p.microTimingBiasMs = 6.0f;
-            p.velocityDynamicRange = 0.36f;
+            p.restProbability = 0.05f;
+            p.repeatPhraseProb = 0.88f;
+            p.reverseProb = 0.04f;
+            p.stutterProb = 0.04f;
+            p.pitchVariationProb = 0.12f; // Subtle uplifting octave/5th hook accent at high intensity
+            p.filterMotionAmount = 0.12f;
+            p.panSpread = 0.05f;
+            p.microTimingBiasMs = 3.0f;
+            p.velocityDynamicRange = 0.18f;
             p.preferLongPhrases = true;
-            p.preferredPitchOffsets = { 0, 0, 2, 5, 7, 12, -2, -5 };
-            p.minStepsPerBar = 4;
-            p.maxStepsPerBar = 8;
+            p.preferredPitchOffsets = { 0, 0, 12, 5, 7 };
+            p.minStepsPerBar = 2;
+            p.maxStepsPerBar = 5;
             break;
 
         case FlipStyle::JazzFlip:
-            // Complex swing accents, asymmetrical phrasing, walking harmonic pitch offsets
-            p.barAWeights = { 0.92f, 0.08f, 0.58f, 0.36f,  0.54f, 0.24f, 0.74f, 0.30f,
-                              0.78f, 0.18f, 0.66f, 0.42f,  0.58f, 0.26f, 0.72f, 0.44f };
-            p.barBWeights = { 0.86f, 0.16f, 0.62f, 0.40f,  0.60f, 0.30f, 0.68f, 0.46f,
-                              0.72f, 0.28f, 0.58f, 0.48f,  0.64f, 0.36f, 0.76f, 0.52f };
-            p.defaultSwing = 0.65f;
-            p.restProbability = 0.28f;
-            p.repeatPhraseProb = 0.42f;
-            p.reverseProb = 0.10f;
-            p.stutterProb = 0.12f;
-            p.pitchVariationProb = 0.45f;
-            p.filterMotionAmount = 0.26f;
-            p.panSpread = 0.30f;
-            p.microTimingBiasMs = 11.0f;
-            p.velocityDynamicRange = 0.46f;
+            // Madlib / Robert Glasper / Flying Lotus:
+            // Expressive swung phrasing with musical triplets and cohesive walking slice motion!
+            p.grooveTemplates = {
+                { { 0.0, 1.5, 3.0 },           { 0.0, 1.5, 2.5 },           { 0.0, 1.5, 2.5, 3.5 },       0.995f, 0 },
+                { { 0.0, 1.0, 2.5, 3.5 },      { 0.0, 1.5, 2.0, 3.0 },      { 0.0, 1.0, 2.5, 3.5 },       0.995f, 1 },
+                { { 0.0, 1.5, 2.0, 3.0, 3.5 }, { 0.0, 1.0, 2.5, 3.0 },      { 0.0, 1.5, 2.0, 3.5 },       0.995f, 1 },
+                { { 0.0, 0.5, 1.5, 2.5, 3.0 }, { 0.0, 1.5, 2.0, 3.0, 3.5 }, { 0.0, 0.5, 1.5, 2.5, 3.5 },  0.995f, 2 }
+            };
+            p.defaultSwing = 0.63f; // Authentic jazz triplet swing on offbeats!
+            p.restProbability = 0.08f;
+            p.repeatPhraseProb = 0.72f;
+            p.reverseProb = 0.05f;
+            p.stutterProb = 0.06f;
+            p.pitchVariationProb = 0.16f;
+            p.filterMotionAmount = 0.18f;
+            p.panSpread = 0.12f;
+            p.microTimingBiasMs = 5.0f;
+            p.velocityDynamicRange = 0.24f;
             p.preferTriplets = true;
-            p.preferredPitchOffsets = { 0, 2, 3, 5, 7, 10, -2, -5, 12 };
-            p.minStepsPerBar = 5;
-            p.maxStepsPerBar = 10;
+            p.preferredPitchOffsets = { 0, 0, 5, 7, -5, 12 };
+            p.minStepsPerBar = 3;
+            p.maxStepsPerBar = 5;
             break;
 
         case FlipStyle::RnB:
-            // Smooth, spacious neo-soul half-time grooves, lush melodic chop combos
-            p.barAWeights = { 0.98f, 0.02f, 0.24f, 0.14f,  0.52f, 0.05f, 0.58f, 0.16f,
-                              0.84f, 0.04f, 0.36f, 0.22f,  0.48f, 0.08f, 0.54f, 0.26f };
-            p.barBWeights = { 0.94f, 0.04f, 0.30f, 0.18f,  0.56f, 0.08f, 0.62f, 0.24f,
-                              0.80f, 0.08f, 0.44f, 0.26f,  0.52f, 0.16f, 0.60f, 0.36f };
-            p.defaultSwing = 0.56f;
-            p.restProbability = 0.38f;
-            p.repeatPhraseProb = 0.72f;
-            p.reverseProb = 0.12f;
-            p.stutterProb = 0.06f;
-            p.pitchVariationProb = 0.32f;
-            p.filterMotionAmount = 0.28f;
-            p.panSpread = 0.22f;
-            p.microTimingBiasMs = 10.0f;
-            p.velocityDynamicRange = 0.34f;
+            // Drake / 40 / Bryson Tiller / Timbaland lush modern R&B flips:
+            // Wide, dreamy 2-beat & 1.5-beat melodic phrases that leave huge room for vocals & 808s!
+            p.grooveTemplates = {
+                { { 0.0, 2.0 },                { 0.0, 2.0 },                { 0.0, 2.0, 3.5 },            0.995f, 0 },
+                { { 0.0, 1.5, 2.0 },           { 0.0, 2.0, 3.5 },           { 0.0, 1.5, 2.0, 3.5 },       0.995f, 1 },
+                { { 0.0, 2.0, 3.5 },           { 0.0, 1.5, 3.0 },           { 0.0, 2.0, 3.0, 3.5 },       0.995f, 1 },
+                { { 0.0, 1.0, 2.5 },           { 0.0, 1.5, 2.0, 3.5 },      { 0.0, 1.0, 2.0, 3.5 },       0.995f, 2 }
+            };
+            p.defaultSwing = 0.55f;
+            p.restProbability = 0.06f;
+            p.repeatPhraseProb = 0.88f;
+            p.reverseProb = 0.08f; // Dreamy Bar-4 reverse swell!
+            p.stutterProb = 0.03f;
+            p.pitchVariationProb = 0.10f;
+            p.filterMotionAmount = 0.22f;
+            p.panSpread = 0.08f;
+            p.microTimingBiasMs = 4.0f;
+            p.velocityDynamicRange = 0.16f;
             p.preferHalfTime = true;
             p.preferLongPhrases = true;
-            p.preferredPitchOffsets = { 0, 0, -2, 3, 5, 7, -5, -7 };
-            p.minStepsPerBar = 3;
-            p.maxStepsPerBar = 7;
+            p.preferredPitchOffsets = { 0, 0, -12, 5, 7 };
+            p.minStepsPerBar = 2;
+            p.maxStepsPerBar = 4;
             break;
 
         case FlipStyle::Experimental:
-            // Unconventional rhythmic structures, reverse textures, glitch bursts, wide pitch & pan leaps
-            p.barAWeights = { 0.88f, 0.32f, 0.44f, 0.62f,  0.40f, 0.48f, 0.72f, 0.38f,
-                              0.68f, 0.42f, 0.56f, 0.64f,  0.50f, 0.46f, 0.70f, 0.58f };
-            p.barBWeights = { 0.82f, 0.40f, 0.58f, 0.52f,  0.64f, 0.36f, 0.60f, 0.68f,
-                              0.74f, 0.48f, 0.62f, 0.56f,  0.66f, 0.62f, 0.78f, 0.74f };
+            // JPEGMafia / Flying Lotus / Arca: adventurous syncopation, reverse textures, creative shifts,
+            // STILL anchored on Beat 1 so it grooves cleanly in a DAW!
+            p.grooveTemplates = {
+                { { 0.0, 1.25, 2.5, 3.5 },           { 0.0, 0.75, 2.0, 3.25 },          { 0.0, 1.25, 2.0, 3.0, 3.5 },      0.96f, 0 },
+                { { 0.0, 0.75, 1.5, 2.25, 3.0, 3.5 },{ 0.0, 1.0, 1.75, 2.5, 3.5 },      { 0.0, 0.75, 1.5, 2.5, 3.25, 3.5 },0.94f, 1 },
+                { { 0.0, 0.5, 1.5, 2.0, 3.25 },      { 0.0, 1.25, 2.0, 2.75, 3.5 },     { 0.0, 0.5, 1.25, 2.0, 3.0, 3.5 }, 0.92f, 2 }
+            };
             p.defaultSwing = 0.53f;
-            p.restProbability = 0.24f;
-            p.repeatPhraseProb = 0.32f;
-            p.reverseProb = 0.34f;
-            p.stutterProb = 0.34f;
-            p.pitchVariationProb = 0.58f;
-            p.filterMotionAmount = 0.55f;
-            p.panSpread = 0.62f;
+            p.restProbability = 0.10f;
+            p.repeatPhraseProb = 0.55f;
+            p.reverseProb = 0.28f;
+            p.stutterProb = 0.26f;
+            p.pitchVariationProb = 0.38f;
+            p.filterMotionAmount = 0.38f;
+            p.panSpread = 0.35f;
             p.microTimingBiasMs = 0.0f;
-            p.velocityDynamicRange = 0.48f;
-            p.preferredPitchOffsets = { 0, -12, 12, 7, -7, 5, -5, 3, -2, 10 };
-            p.minStepsPerBar = 5;
-            p.maxStepsPerBar = 12;
+            p.velocityDynamicRange = 0.28f;
+            p.preferredPitchOffsets = { 0, -12, 12, 7, -5, 5 };
+            p.minStepsPerBar = 4;
+            p.maxStepsPerBar = 6;
             break;
     }
 

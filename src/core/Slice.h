@@ -31,11 +31,11 @@ struct Slice
     float pan = 0.0f;              // -1..+1
     float timeStretchRatio = 1.0f; // 0.5..2.0 (1.0 = original duration)
 
-    // Per-slice ADSR envelope
-    float attackMs = 4.0f;
+    // Per-slice ADSR envelope (punchy MPC defaults)
+    float attackMs = 2.0f;
     float decayMs = 120.0f;
     float sustain = 1.0f;
-    float releaseMs = 80.0f;
+    float releaseMs = 32.0f;
 
     // Per-slice filter
     FilterMode filterMode = FilterMode::LowPass;
@@ -62,7 +62,7 @@ struct Slice
     float usefulnessScore = 0.5f;
     bool isSilent = false;
 
-    // Pre-rendered independent pitch/time stretched audio (optional immutable cache)
+    // Pre-rendered independent pitch/time stretched audio (optional per-slice override cache)
     std::shared_ptr<const ProcessedSliceAudio> processedAudio;
 
     int getLengthSamples() const noexcept { return std::max (0, endSample - startSample); }
@@ -71,10 +71,14 @@ struct Slice
 struct SliceBank
 {
     std::vector<Slice> slices;
-    ChopMode mode = ChopMode::Transient;
-    GridDivision gridDivision = GridDivision::Sixteenth;
+    ChopMode mode = ChopMode::Smart;
+    GridDivision gridDivision = GridDivision::Quarter;
     uint64_t sampleRevisionId = 0;
     uint64_t revisionId = 0;
+
+    // Continuous whole-sample warped/pitched master buffer for seamless MPC play-through
+    // when Host BPM Tempo Sync or Global Pitch is active (zero boundary gaps between slices!).
+    std::shared_ptr<const ProcessedSliceAudio> warpedMasterAudio;
 
     bool empty() const noexcept { return slices.empty(); }
     int size() const noexcept { return static_cast<int> (slices.size()); }

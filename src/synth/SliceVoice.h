@@ -34,7 +34,8 @@ public:
     void start (const SampleData& sample,
                 const Slice& slice,
                 const VoiceTriggerParams& params,
-                uint64_t ageCounter);
+                uint64_t ageCounter,
+                const ProcessedSliceAudio* warpedMaster = nullptr);
 
     void noteOff();
     void chokeQuick();

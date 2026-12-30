@@ -127,7 +127,7 @@ void VoiceManager::noteOn (const SampleData* sample,
     params.globalAttackScale = globalAttackScale;
     params.globalReleaseScale = globalReleaseScale;
 
-    voice->start (*sample, slice, params, ++voiceAgeCounter);
+    voice->start (*sample, slice, params, ++voiceAgeCounter, slices->warpedMasterAudio.get());
 }
 
 void VoiceManager::noteOff (int midiNote)

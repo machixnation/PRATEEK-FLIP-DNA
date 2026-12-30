@@ -13,20 +13,34 @@ FlipEngine::CategorizedSlices FlipEngine::categorizeSlices (const SliceBank& ban
     if (n <= 0)
         return pools;
 
+    // Find max RMS energy so we only select strong, musically rich slices (skip weak noise tails!)
+    float maxRms = 0.0f;
+    for (int i = 0; i < n; ++i)
+    {
+        const auto& s = bank.slices[static_cast<size_t> (i)];
+        if (! s.muted && ! s.isSilent)
+            maxRms = std::max (maxRms, s.rmsEnergy);
+    }
+    const float minMusicalRms = maxRms * 0.18f;
+
     for (int i = 0; i < n; ++i)
     {
         const auto& s = bank.slices[static_cast<size_t> (i)];
         if (s.muted)
             continue;
-        if (! s.isSilent && s.usefulnessScore >= 0.12f)
+        if (! s.isSilent && s.rmsEnergy >= minMusicalRms && s.usefulnessScore >= 0.15f)
         {
             pools.usable.push_back (i);
-            pools.usableWeights.push_back (std::max (0.1f, s.usefulnessScore));
-            if (s.attackSharpness >= 0.45f || s.rmsEnergy >= 0.08f || i == 0)
+            // Weight strongly toward rich, clean musical slices (especially beat-aligned downbeat slices)
+            float w = std::max (0.15f, s.usefulnessScore);
+            if (i % 4 == 0) w *= 1.35f; // Natural bar/downbeat bias
+            pools.usableWeights.push_back (w);
+
+            if (s.rmsEnergy >= maxRms * 0.35f || i == 0 || i % 4 == 0)
                 pools.anchors.push_back (i);
-            if (s.percussiveness <= 0.65f || s.estimatedPitchClass >= 0)
+            if (s.percussiveness <= 0.75f || s.estimatedPitchClass >= 0)
                 pools.melodic.push_back (i);
-            if (s.attackSharpness >= 0.35f || s.getLengthSamples() < 44100)
+            if (s.attackSharpness >= 0.30f || s.rmsEnergy >= maxRms * 0.30f)
                 pools.fills.push_back (i);
         }
     }
@@ -71,6 +85,9 @@ int FlipEngine::pickMusicalSlice (const CategorizedSlices& pools,
             case RhythmRole::Pickup:
             case RhythmRole::Stutter:     return pools.fills;
             case RhythmRole::Response:    return pools.melodic;
+            case RhythmRole::MainGroove:
+            case RhythmRole::Syncopation:
+            case RhythmRole::Ghost:
             default:                      return pools.usable;
         }
     }();
@@ -82,16 +99,14 @@ int FlipEngine::pickMusicalSlice (const CategorizedSlices& pools,
     if (role == RhythmRole::Stutter && prevSliceIdx >= 0)
         return prevSliceIdx;
 
-    // Coherent musical motion: sometimes step sequentially (prev + 1) to preserve natural phrasing
-    if (prevSliceIdx >= 0 && role == RhythmRole::MainGroove && rng.chance (0.38 * (1.0 - variation * 0.55)))
+    // Sequential musical phrasing: strongly favor stepping (prev + 1) so natural melodies & chords flow!
+    if (prevSliceIdx >= 0 && role == RhythmRole::MainGroove && rng.chance (0.55 * (1.0 - variation * 0.40)))
     {
         const int nextSeq = (prevSliceIdx + 1) % bank.size();
         if (! bank.slices[static_cast<size_t> (nextSeq)].isSilent && ! bank.slices[static_cast<size_t> (nextSeq)].muted)
             return nextSeq;
     }
 
-    // Weight candidates by usefulness, mild avoidance of monotonous repeats (except anchors),
-    // and harmonic affinity with anchor slice
     std::vector<float> weights (sourcePool.size(), 1.0f);
     const int anchorPc = (anchorSliceIdx >= 0 && anchorSliceIdx < bank.size())
                        ? bank.slices[static_cast<size_t> (anchorSliceIdx)].estimatedPitchClass
@@ -103,16 +118,11 @@ int FlipEngine::pickMusicalSlice (const CategorizedSlices& pools,
         const auto& sl = bank.slices[static_cast<size_t> (idx)];
         float w = 0.35f + 0.65f * sl.usefulnessScore;
 
-        // Discourage immediate mechanical repetition on melodic hits unless variation is very low
-        if (idx == prevSliceIdx && role != RhythmRole::Anchor)
-            w *= (0.20f + 0.30f * (1.0f - variation));
-
-        // Mild harmonic boost when slice pitch class is consonant (unison, 4th, 5th, 3rd) with anchor
         if (anchorPc >= 0 && sl.estimatedPitchClass >= 0)
         {
             const int iv = ((sl.estimatedPitchClass - anchorPc) % 12 + 12) % 12;
             if (iv == 0 || iv == 5 || iv == 7 || iv == 3 || iv == 4)
-                w *= 1.32f;
+                w *= 1.40f;
         }
         weights[i] = std::max (0.05f, w);
     }
@@ -128,12 +138,28 @@ float FlipEngine::pickMusicalPitchOffset (const StyleProfile& profile,
                                           float intensity,
                                           DeterministicRng& rng) const
 {
-    // Anchor on Bar 1 stays grounded at 0 semitones to establish tonal center cleanly
+    // Anchor on Bar 1 ALWAYS stays grounded at 0 semitones to lock the key cleanly
     if (role == RhythmRole::Anchor && barIndex == 0)
         return 0.0f;
 
-    const double prob = static_cast<double> (profile.pitchVariationProb * (0.35f + 0.85f * intensity));
-    if (! rng.chance (prob) || profile.preferredPitchOffsets.empty())
+    // REAL HUMAN SAMPLING RULE:
+    // Never randomly jump pitches mid-bar on Boom Bap / Lo-Fi / Soul / R&B / House at normal intensity!
+    // Pitch changes only happen coherently on Bar 4 turnarounds, high intensity (>0.65),
+    // or signature Trap (-12 dark drop) / Experimental styles.
+    const bool isTurnaround = (barIndex == 3) || (role == RhythmRole::Pickup);
+    float effProb = profile.pitchVariationProb;
+    if (profile.style != FlipStyle::Experimental && profile.style != FlipStyle::Trap)
+    {
+        if (intensity < 0.62f && ! isTurnaround)
+            return 0.0f;
+        effProb *= (isTurnaround ? 1.0f : 0.45f) * std::max (0.0f, intensity - 0.35f);
+    }
+    else
+    {
+        effProb *= (0.30f + 0.70f * intensity);
+    }
+
+    if (! rng.chance (static_cast<double> (effProb)) || profile.preferredPitchOffsets.empty())
         return 0.0f;
 
     const int pickIdx = rng.nextInt (0, static_cast<int> (profile.preferredPitchOffsets.size()) - 1);
@@ -165,12 +191,11 @@ FlipPattern FlipEngine::generateFlip (const SliceBank& slices,
     if (slices.empty())
         return pat;
 
-    // STEP 1 & 2: Analyze & categorize musically useful slices
     const auto pools = categorizeSlices (slices);
     const auto profile = StyleEngine::getProfile (request.style);
-    DeterministicRng rng (request.seed ^ (static_cast<uint64_t> (request.style) * 0x9E3779B97F4A7C15ULL));
+    DeterministicRng rng (request.seed ^ (static_cast<uint64_t> (request.style) * static_cast<uint64_t> (0x9E3779B97F4A7C15ULL)));
 
-    // STEP 3: Build rhythm skeleton (or preserve existing rhythm if LOCK RHYTHM is active)
+    // Build beat-locked human rhythm skeleton (or preserve existing rhythm if LOCK RHYTHM is active)
     std::vector<RhythmSlot> slots;
     if (request.lockRhythm && referencePattern != nullptr && ! referencePattern->events.empty())
     {
@@ -203,45 +228,155 @@ FlipPattern FlipEngine::generateFlip (const SliceBank& slices,
         slots = rhythmGenerator.generate (rreq, rng);
     }
 
-    // Collect locked slice indices from SliceBank (LOCK CHOPS)
+    // Collect locked slices from SliceBank (LOCK CHOPS)
     std::vector<bool> sliceLocked (static_cast<size_t> (slices.size()), false);
     for (int i = 0; i < slices.size(); ++i)
         sliceLocked[static_cast<size_t> (i)] = slices.slices[static_cast<size_t> (i)].locked;
 
-    // Choose primary tonal/rhythmic anchor slice for Bar 1 beat 1
-    int primaryAnchor = pools.anchors[static_cast<size_t> (rng.nextInt (0, static_cast<int> (pools.anchors.size()) - 1))];
+    // =========================================================================
+    // HUMAN PRODUCER CHOP CHOREOGRAPHY:
+    // Build a cohesive 4-slice motif palette [A, B, C, D] and choose one of 4
+    // iconic real-world MPC flip archetypes so EVERY flip sounds intentional,
+    // catchy, and genuinely human!
+    // =========================================================================
+    const int nSlices = slices.size();
+    const auto isGoodSlice = [&] (int idx) -> bool {
+        return idx >= 0 && idx < nSlices
+            && ! slices.slices[static_cast<size_t> (idx)].muted
+            && ! slices.slices[static_cast<size_t> (idx)].isSilent;
+    };
 
-    // Choose a cohesive "core palette" of 3..6 slices for the arrangement so the flip sounds
-    // like an intentional composition rather than random slicing across 16 unrelated regions.
-    const int paletteSize = std::clamp (
-        static_cast<int> (std::round (3.0f + pat.variationAmount * 5.0f)),
-        2, std::max (2, static_cast<int> (pools.usable.size())));
+    // Pick strong primary Hook slice A (usually from anchors)
+    int sliceA = pools.anchors[static_cast<size_t> (rng.nextInt (0, static_cast<int> (pools.anchors.size()) - 1))];
 
-    CategorizedSlices focusedPools = pools;
-    if (static_cast<int> (pools.usable.size()) > paletteSize)
+    // Pick B, C, D to form a musical progression across the sample (not random noise!)
+    auto pickContrasting = [&] (const std::vector<int>& avoid, int preferredOffset) -> int
     {
-        std::vector<int> chosenSet;
-        chosenSet.push_back (primaryAnchor);
-        // Include any locked slices in the palette automatically
-        for (int i = 0; i < slices.size(); ++i)
-            if (sliceLocked[static_cast<size_t> (i)] && std::find (chosenSet.begin(), chosenSet.end(), i) == chosenSet.end())
-                chosenSet.push_back (i);
-
-        for (int attempt = 0; attempt < 64 && static_cast<int> (chosenSet.size()) < paletteSize; ++attempt)
+        // First try a clean musical phrase jump (e.g., +1 next beat, +2 half-bar, +4 next bar)
+        const int cand = (sliceA + preferredOffset) % nSlices;
+        if (isGoodSlice (cand) && std::find (avoid.begin(), avoid.end(), cand) == avoid.end()
+            && rng.chance (0.68 - 0.30 * pat.variationAmount))
+        {
+            return cand;
+        }
+        // Otherwise pick weighted from usable slices avoiding already-chosen ones
+        for (int tries = 0; tries < 24; ++tries)
         {
             const int c = pools.usable[static_cast<size_t> (rng.weightedPick (pools.usableWeights))];
-            if (std::find (chosenSet.begin(), chosenSet.end(), c) == chosenSet.end())
-                chosenSet.push_back (c);
+            if (std::find (avoid.begin(), avoid.end(), c) == avoid.end())
+                return c;
         }
-        focusedPools.usable = chosenSet;
-        focusedPools.melodic = chosenSet;
-        focusedPools.fills = chosenSet;
+        return pools.usable[static_cast<size_t> (rng.nextInt (0, static_cast<int> (pools.usable.size()) - 1))];
+    };
+
+    const int sliceB = pickContrasting ({ sliceA }, rng.chance (0.6) ? 1 : 2);
+    const int sliceC = pickContrasting ({ sliceA, sliceB }, rng.chance (0.6) ? 4 : 2);
+    const int sliceD = pickContrasting ({ sliceA, sliceB, sliceC }, rng.chance (0.6) ? 5 : 3);
+    const int sliceTurn = pickContrasting ({ sliceA }, nSlices > 4 ? (nSlices - 1) : 1);
+
+    // 4 Authentic Human MPC Flip Archetypes:
+    // 0 = Hook-Repeat (Kanye / Dilla: A, A, B, C | A, A, B, D | A, A, B, C | A, B, C, Turn)
+    // 1 = Phrase Re-Order (Alchemist / 9th Wonder: A, A+1, B, C | C, C+1, A, D | ...)
+    // 2 = Call & Response (Soul / R&B / Lo-Fi: A, B | C, D | A, B | C, Turn)
+    // 3 = Anchor Bounce (House / Boom Bap / Trap: A, B, A, C | A, B, A, D | ...)
+    int archetype = rng.nextInt (0, 3);
+    if (profile.style == FlipStyle::SoulFlip || profile.style == FlipStyle::RnB || profile.style == FlipStyle::LoFi)
+        archetype = rng.chance (0.60) ? 2 : 0; // Emphasize Call & Response and Hook-Repeat!
+    else if (profile.style == FlipStyle::House || profile.style == FlipStyle::Trap)
+        archetype = rng.chance (0.60) ? 3 : 0; // Hypnotic Anchor-Bounce & Hook-Repeat!
+
+    // Group slot indices by bar so each bar plays a coherent musical phrase!
+    std::vector<std::vector<size_t>> barSlotIndices (static_cast<size_t> (pat.lengthBars));
+    for (size_t i = 0; i < slots.size(); ++i)
+    {
+        const int b = std::clamp (slots[i].barIndex, 0, pat.lengthBars - 1);
+        barSlotIndices[static_cast<size_t> (b)].push_back (i);
     }
 
-    // STEP 4, 5, 6, 7, 8: Populate events with phrase memory (Bar 1 motif echoed in Bar 3!)
-    std::vector<int> bar1SliceMemory (16, -1);
-    std::vector<float> bar1PitchMemory (16, 0.0f);
-    int prevSliceIdx = -1;
+    // Pre-assign coherent human slice sequence for every slot
+    std::vector<int> assignedSlice (slots.size(), sliceA);
+    for (int bar = 0; bar < pat.lengthBars; ++bar)
+    {
+        const auto& idxList = barSlotIndices[static_cast<size_t> (bar)];
+        const int m = static_cast<int> (idxList.size());
+        const bool isBar2 = (bar % 4 == 1);
+        const bool isBar4 = (bar % 4 == 3);
+
+        for (int k = 0; k < m; ++k)
+        {
+            const size_t slotIdx = idxList[static_cast<size_t> (k)];
+            const auto& sl = slots[slotIdx];
+
+            // Stutters ALWAYS repeat the previous chop cleanly!
+            if (sl.isStutter && slotIdx > 0)
+            {
+                assignedSlice[slotIdx] = assignedSlice[slotIdx - 1];
+                continue;
+            }
+
+            int pick = sliceA;
+            if (archetype == 0)
+            {
+                // Hook-Repeat (A, A, B, C  /  A, A, B, D)
+                if (k == 0) pick = sliceA;
+                else if (k == 1 && m >= 3) pick = sliceA;
+                else if (k == m - 1 && isBar4) pick = sliceTurn;
+                else if (k == m - 1 && isBar2) pick = sliceD;
+                else if (k == m - 1) pick = sliceC;
+                else pick = sliceB;
+            }
+            else if (archetype == 1)
+            {
+                // Sequential Phrase Re-Order (lets 2 consecutive beats sing, then jumps cleanly!)
+                const int phraseStart = (isBar2 || isBar4) ? sliceC : sliceA;
+                if (k == 0)
+                    pick = phraseStart;
+                else if (k == 1 && isGoodSlice ((phraseStart + 1) % nSlices))
+                    pick = (phraseStart + 1) % nSlices;
+                else if (k == m - 1 && isBar4)
+                    pick = sliceTurn;
+                else if (k == 2)
+                    pick = isBar2 ? sliceD : sliceB;
+                else
+                    pick = (isGoodSlice ((sliceB + 1) % nSlices) && k == 3) ? ((sliceB + 1) % nSlices) : sliceC;
+            }
+            else if (archetype == 2)
+            {
+                // Call & Response (Bar 1/3: A -> B, Bar 2: C -> D, Bar 4: C -> Turn)
+                if (! isBar2 && ! isBar4)
+                {
+                    if (k == 0) pick = sliceA;
+                    else if (k == m - 1) pick = sliceB;
+                    else pick = isGoodSlice ((sliceA + 1) % nSlices) ? ((sliceA + 1) % nSlices) : sliceB;
+                }
+                else
+                {
+                    if (k == 0) pick = sliceC;
+                    else if (k == m - 1) pick = isBar4 ? sliceTurn : sliceD;
+                    else pick = isGoodSlice ((sliceC + 1) % nSlices) ? ((sliceC + 1) % nSlices) : sliceD;
+                }
+            }
+            else
+            {
+                // Anchor-Bounce (A, B, A, C  /  A, B, A, D)
+                if (k == 0 || (k == 2 && ! isBar4)) pick = sliceA;
+                else if (k == 1) pick = sliceB;
+                else if (k == m - 1 && isBar4) pick = sliceTurn;
+                else pick = isBar2 ? sliceD : sliceC;
+            }
+
+            // High Variation (>0.70) adds occasional tasteful spice on non-anchor beats in Bars 2 & 4
+            if (pat.variationAmount > 0.70f && k > 0 && (isBar2 || isBar4) && rng.chance ((pat.variationAmount - 0.65f) * 0.65f))
+                pick = pools.usable[static_cast<size_t> (rng.weightedPick (pools.usableWeights))];
+
+            assignedSlice[slotIdx] = std::clamp (pick, 0, nSlices - 1);
+        }
+    }
+
+    // Optional coherent whole-bar octave shift on Bar 3/4 ONLY for Trap/Experimental at medium-high intensity
+    float bar3OctaveDrop = 0.0f;
+    if (profile.style == FlipStyle::Trap && pat.intensityAmount >= 0.45f && rng.chance (0.45))
+        bar3OctaveDrop = -12.0f;
 
     pat.events.reserve (slots.size());
     for (size_t idx = 0; idx < slots.size(); ++idx)
@@ -255,7 +390,7 @@ FlipPattern FlipEngine::generateFlip (const SliceBank& slices,
         ev.isStutter = sl.isStutter;
         ev.midiChannel = 1;
 
-        // Check if a locked event exists at a matching beat in referencePattern (LOCK CHOPS)
+        // Preserve locked events/slices (LOCK CHOPS)
         bool preservedLockedEvent = false;
         if (referencePattern != nullptr)
         {
@@ -280,76 +415,55 @@ FlipPattern FlipEngine::generateFlip (const SliceBank& slices,
 
         if (! preservedLockedEvent)
         {
-            // Bar 3 echoes Bar 1's motif cleanly for unmistakable musical structure!
-            int chosenSlice = -1;
+            const int chosenSlice = std::clamp (assignedSlice[idx], 0, nSlices - 1);
             float chosenPitch = 0.0f;
 
-            if (sl.barIndex == 2 && sl.stepInBar >= 0 && sl.stepInBar < 16
-                && bar1SliceMemory[static_cast<size_t> (sl.stepInBar)] >= 0
-                && rng.chance (profile.repeatPhraseProb * (1.0 - pat.variationAmount * 0.25)))
-            {
-                chosenSlice = bar1SliceMemory[static_cast<size_t> (sl.stepInBar)];
-                chosenPitch = bar1PitchMemory[static_cast<size_t> (sl.stepInBar)];
-            }
-            else if (sl.barIndex == 0 && sl.role == RhythmRole::Anchor)
-            {
-                chosenSlice = primaryAnchor;
-                chosenPitch = 0.0f;
-            }
+            if (sl.barIndex == 2 && std::abs (bar3OctaveDrop) > 0.1f)
+                chosenPitch = bar3OctaveDrop;
             else
-            {
-                chosenSlice = pickMusicalSlice (focusedPools, slices, sl.role, prevSliceIdx, primaryAnchor, pat.variationAmount, rng);
                 chosenPitch = pickMusicalPitchOffset (profile, request, sl.role, sl.barIndex, pat.intensityAmount, rng);
-            }
 
-            // LOCK MELODY: preserve pitch contour from reference pattern while refreshing rhythm & slices
+            // LOCK MELODY: preserve pitch contour from reference pattern
             if (request.lockMelody && referencePattern != nullptr && ! referencePattern->events.empty())
             {
                 const size_t refIdx = idx % referencePattern->events.size();
                 chosenPitch = referencePattern->events[refIdx].pitchOffsetSemitones;
             }
 
-            chosenSlice = std::clamp (chosenSlice, 0, slices.size() - 1);
             ev.sliceIndex = chosenSlice;
             // CRITICAL RULE (Section 9): Trigger MIDI note ALWAYS identifies the slice (36 + sliceIndex),
             // NEVER shifted by pitchOffsetSemitones!
             ev.triggerMidiNote = slices.slices[static_cast<size_t> (chosenSlice)].midiNote;
             ev.pitchOffsetSemitones = chosenPitch;
 
-            // Controlled reverse chops (never on Bar 1 beat 1 anchor so groove stays grounded)
-            if (! (sl.barIndex == 0 && sl.role == RhythmRole::Anchor) && ! sl.isStutter)
-                ev.reverse = rng.chance (profile.reverseProb * pat.intensityAmount);
+            // Tasteful Reverse Swell: ONLY on Bar 4 turnaround pickup (or Experimental style), NEVER Bar 1 Beat 1!
+            const bool isBar4End = (sl.barIndex == pat.lengthBars - 1 && idx == slots.size() - 1);
+            if (! sl.isStutter && ! (sl.barIndex == 0 && sl.role == RhythmRole::Anchor))
+            {
+                if (profile.style == FlipStyle::Experimental)
+                    ev.reverse = rng.chance (static_cast<double> (profile.reverseProb) * (0.45 + 0.65 * pat.intensityAmount));
+                else if (isBar4End)
+                    ev.reverse = rng.chance (static_cast<double> (profile.reverseProb) * (1.5 + 2.0 * pat.intensityAmount));
+            }
 
-            // Expressive filter movement (e.g. House bar-4 filter opening, Lo-Fi warm ghost notes)
+            // Expressive filter movement (House Bar-4 iconic filter rise; subtle warm shading elsewhere)
             float fMod = 1.0f;
             if (profile.style == FlipStyle::House && sl.barIndex == pat.lengthBars - 1)
             {
                 const float ramp = static_cast<float> (sl.stepInBar) / 15.0f;
-                fMod = 0.45f + 0.55f * ramp;
+                fMod = 0.52f + 0.48f * ramp;
             }
-            else if (sl.role == RhythmRole::Ghost)
-            {
-                fMod = 1.0f - profile.filterMotionAmount * 0.65f;
-            }
-            else if (rng.chance (0.35 * pat.intensityAmount))
+            else if (sl.role == RhythmRole::Syncopation && rng.chance (0.25 * pat.intensityAmount))
             {
                 fMod = 1.0f - rng.nextRange (0.0f, profile.filterMotionAmount);
             }
-            ev.filterCutoffMod = std::clamp (fMod, 0.20f, 1.0f);
+            ev.filterCutoffMod = std::clamp (fMod, 0.35f, 1.0f);
 
-            // Stereo chop pan spread (anchors stay centered for solid low-end punch)
-            if (sl.role != RhythmRole::Anchor && profile.panSpread > 0.01f)
-                ev.panOffset = std::clamp (rng.nextRange (-profile.panSpread, profile.panSpread) * pat.intensityAmount, -0.75f, 0.75f);
-
-            // Record Bar 1 motif memory
-            if (sl.barIndex == 0 && sl.stepInBar >= 0 && sl.stepInBar < 16 && ! sl.isStutter)
-            {
-                bar1SliceMemory[static_cast<size_t> (sl.stepInBar)] = chosenSlice;
-                bar1PitchMemory[static_cast<size_t> (sl.stepInBar)] = chosenPitch;
-            }
+            // Keep stereo pan centered on main beats; gentle width on offbeat fills
+            if (sl.role != RhythmRole::Anchor && sl.role != RhythmRole::MainGroove && profile.panSpread > 0.01f)
+                ev.panOffset = std::clamp (rng.nextRange (-profile.panSpread, profile.panSpread) * pat.intensityAmount, -0.50f, 0.50f);
         }
 
-        prevSliceIdx = ev.sliceIndex;
         pat.events.push_back (ev);
     }
 
@@ -373,7 +487,9 @@ FlipPattern FlipEngine::mutateFlip (const SliceBank& slices,
     const auto profile = StyleEngine::getProfile (request.style);
     DeterministicRng rng (request.seed ^ 0xA5A55A5A12345678ULL);
 
-    const float mutateRate = std::clamp (0.25f + 0.30f * request.intensity, 0.20f, 0.55f);
+    // Musical mutation: swap 1 or 2 chop identities across the whole phrase (preserving A-B-A-C coherence!)
+    const int oldSliceToSwap = mutated.events[static_cast<size_t> (rng.nextInt (0, static_cast<int> (mutated.events.size()) - 1))].sliceIndex;
+    const int replacementSlice = pools.usable[static_cast<size_t> (rng.weightedPick (pools.usableWeights))];
 
     for (size_t i = 0; i < mutated.events.size(); ++i)
     {
@@ -382,34 +498,29 @@ FlipPattern FlipEngine::mutateFlip (const SliceBank& slices,
             continue;
         if (ev.sliceIndex >= 0 && ev.sliceIndex < slices.size() && slices.slices[static_cast<size_t> (ev.sliceIndex)].locked)
             continue;
-        if (i == 0 && rng.chance (0.75)) // Keep beat 1 anchor most of the time for groove continuity
+        if (i == 0 && rng.chance (0.75)) // Keep beat 1 hook grounded most of the time
             continue;
 
-        if (rng.chance (mutateRate))
+        if (ev.sliceIndex == oldSliceToSwap)
         {
-            const int action = rng.nextInt (0, 3);
-            if (action == 0 || action == 1)
-            {
-                // Swap to a new musical slice
-                const int newSlice = pools.usable[static_cast<size_t> (rng.weightedPick (pools.usableWeights))];
-                ev.sliceIndex = std::clamp (newSlice, 0, slices.size() - 1);
-                ev.triggerMidiNote = slices.slices[static_cast<size_t> (ev.sliceIndex)].midiNote;
-            }
-            else if (action == 2 && ! request.lockMelody)
-            {
-                // Musical pitch shift mutation
-                ev.pitchOffsetSemitones = pickMusicalPitchOffset (profile, request, RhythmRole::Response,
-                                                                  static_cast<int> (ev.startBeat / 4.0), request.intensity, rng);
-            }
-            else
-            {
-                // Subtle reverse or filter/velocity mutation
-                if (rng.chance (0.45))
-                    ev.reverse = ! ev.reverse;
-                else
-                    ev.filterCutoffMod = std::clamp (rng.nextRange (0.45f, 1.0f), 0.25f, 1.0f);
-            }
+            ev.sliceIndex = std::clamp (replacementSlice, 0, slices.size() - 1);
+            ev.triggerMidiNote = slices.slices[static_cast<size_t> (ev.sliceIndex)].midiNote;
         }
+        else if (rng.chance (0.18 + 0.15 * request.intensity))
+        {
+            const int newSlice = pools.usable[static_cast<size_t> (rng.weightedPick (pools.usableWeights))];
+            ev.sliceIndex = std::clamp (newSlice, 0, slices.size() - 1);
+            ev.triggerMidiNote = slices.slices[static_cast<size_t> (ev.sliceIndex)].midiNote;
+        }
+    }
+
+    // Optional turnaround flavor on final event
+    if (! mutated.events.empty() && ! mutated.events.back().locked && rng.chance (0.30 * request.intensity))
+    {
+        if (! request.lockMelody && rng.chance (0.4))
+            mutated.events.back().pitchOffsetSemitones = pickMusicalPitchOffset (profile, request, RhythmRole::Pickup, 3, request.intensity, rng);
+        else
+            mutated.events.back().reverse = ! mutated.events.back().reverse;
     }
 
     return mutated;
@@ -420,9 +531,9 @@ FlipPattern FlipEngine::surpriseMe (const SliceBank& slices,
                                     uint64_t newRevisionId) const
 {
     FlipRequest bold = request;
-    bold.variation = std::clamp (request.variation + 0.22f, 0.55f, 1.0f);
-    bold.complexity = std::clamp (request.complexity + 0.18f, 0.50f, 1.0f);
-    bold.intensity = std::clamp (request.intensity + 0.20f, 0.65f, 1.0f);
+    bold.variation = std::clamp (request.variation + 0.25f, 0.55f, 0.90f);
+    bold.complexity = std::clamp (request.complexity + 0.22f, 0.50f, 0.85f);
+    bold.intensity = std::clamp (request.intensity + 0.25f, 0.65f, 0.92f);
     auto pat = generateFlip (slices, bold, newRevisionId);
     pat.name = "Surprise " + getStyleName (bold.style) + " #" + juce::String (static_cast<juce::int64> (bold.seed % 10000ULL));
     return pat;
@@ -430,7 +541,6 @@ FlipPattern FlipEngine::surpriseMe (const SliceBank& slices,
 
 void FlipEngine::pushHistory (const FlipPattern& pattern, const juce::String& label)
 {
-    // Truncate redo tail if branching from middle of history
     if (historyIndex >= 0 && historyIndex + 1 < static_cast<int> (history.size()))
         history.erase (history.begin() + (historyIndex + 1), history.end());
 
@@ -443,8 +553,6 @@ void FlipEngine::pushHistory (const FlipPattern& pattern, const juce::String& la
         history.erase (history.begin());
 
     historyIndex = static_cast<int> (history.size()) - 1;
-
-    // Keep current A/B slot synced
     storeSlot (activeSlot, pattern);
 }
 

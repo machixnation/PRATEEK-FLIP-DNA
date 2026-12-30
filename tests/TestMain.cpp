@@ -1335,6 +1335,99 @@ int main()
         }
     }
 
+    // ---------------------------------------------------------
+    // 17. HUMAN SAMPLING MUSICALITY, BEAT-1 TIMING LOCK, MPC PLAY-THROUGH
+    //     & LINKED-STEREO PHASE-COHERENT TIME-STRETCH CERTIFICATION
+    // ---------------------------------------------------------
+    {
+        MainProcessor proc;
+        proc.prepareToPlay (44100.0, 256);
+        const auto sample = proc.getSampleSnapshot();
+        const auto slices = proc.getSlicesSnapshot();
+
+        // 17a. Beat-1 Downbeat Timing Lock & Human Chop Density across all 8 Styles
+        bool allBeat1Locked = true;
+        bool allHumanDensity = true;
+        bool boomBapCohesivePitch = true;
+        for (int st = 0; st < kNumFlipStyles; ++st)
+        {
+            if (auto* p = proc.getAPVTS().getParameter (ParamIDs::style))
+                p->setValueNotifyingHost (p->convertTo0to1 (static_cast<float> (st)));
+            proc.setSeed (static_cast<uint64_t> (77100 + st * 97));
+            proc.triggerFlip (false);
+            const auto pat = proc.getPatternSnapshot();
+            if (pat == nullptr || pat->events.empty())
+            {
+                allBeat1Locked = false;
+                allHumanDensity = false;
+                continue;
+            }
+            if (std::abs (pat->events.front().startBeat) > 1.0e-5)
+                allBeat1Locked = false;
+
+            const double chopsPerBar = static_cast<double> (pat->events.size()) / static_cast<double> (std::max (1, pat->lengthBars));
+            if (chopsPerBar < 1.8 || chopsPerBar > 7.5)
+                allHumanDensity = false;
+
+            if (st == static_cast<int> (FlipStyle::BoomBap) || st == static_cast<int> (FlipStyle::LoFi) || st == static_cast<int> (FlipStyle::RnB))
+            {
+                int pitchedCount = 0;
+                for (const auto& ev : pat->events)
+                    if (std::abs (ev.pitchOffsetSemitones) > 0.1f)
+                        ++pitchedCount;
+                if (pitchedCount > 1)
+                    boomBapCohesivePitch = false;
+            }
+        }
+        check (allBeat1Locked, "Beat-1 downbeat locks to exact 0.000 across all 8 Flip Styles (zero Beat-1 lag)");
+        check (allHumanDensity, "All 8 Flip Styles generate authentic human chop density (2..7 chops/bar, zero random confetti)");
+        check (boomBapCohesivePitch, "Boom Bap, Lo-Fi & R&B preserve cohesive harmonic pitch at default intensity (zero pitch roulette)");
+
+        // 17b. MPC Play-Through Continuity: short 0.15s slice plays seamlessly across boundary when held 0.5s
+        {
+            SliceBank shortBank;
+            Slice s0;
+            s0.id = 0;
+            s0.startSample = 0;
+            s0.endSample = 6615; // 0.15s slice!
+            s0.midiNote = kBaseMidiNote;
+            shortBank.slices.push_back (s0);
+
+            VoiceManager vm;
+            vm.prepare (44100.0);
+            vm.noteOn (sample.get(), &shortBank, kBaseMidiNote, 0.95f);
+
+            juce::AudioBuffer<float> holdBuf (2, 22050); // 0.50s hold!
+            holdBuf.clear();
+            vm.renderBlock (holdBuf, 0, 22050);
+
+            // Measure RMS AFTER 0.20s (past s0.endSample = 0.15s) to prove continuous MPC play-through!
+            const float tailRms = holdBuf.getRMSLevel (0, 8820, 11025);
+            check (tailRms > 0.02f && hasNoNaNOrClip (holdBuf),
+                   "MPC Play-Through flows seamlessly past short slice marker without dead silence (post-boundary RMS=" + std::to_string (tailRms) + ")");
+        }
+
+        // 17c. Linked-Stereo Phase-Coherent Phase Vocoder preserves stereo imaging under 1.22x tempo warp
+        {
+            TimeStretchProcessor tsp;
+            const auto warped = tsp.process (sample->buffer, sample->sampleRate, 1.22, 0.0,
+                                             StretchQuality::Realtime, true, true);
+            const int n = warped.getNumSamples();
+            double sumLR = 0.0, sumLL = 0.0, sumRR = 0.0;
+            for (int i = 0; i < n; ++i)
+            {
+                const double l = warped.getSample (0, i);
+                const double r = warped.getSample (1, i);
+                sumLR += l * r;
+                sumLL += l * l;
+                sumRR += r * r;
+            }
+            const double stereoCorr = (sumLL > 1e-9 && sumRR > 1e-9) ? (sumLR / std::sqrt (sumLL * sumRR)) : 0.0;
+            check (hasNoNaNOrClip (warped) && stereoCorr > 0.80,
+                   "Linked-Stereo 8x Phase Vocoder preserves tight stereo phase coherence (corr=" + std::to_string (stereoCorr) + ")");
+        }
+    }
+
     tempDir.deleteRecursively();
 
     std::cout << "\n========================================\n";

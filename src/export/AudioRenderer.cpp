@@ -32,20 +32,46 @@ juce::AudioBuffer<float> AudioRenderer::renderPattern (const SampleData& sample,
     const int tailSamples = static_cast<int> (std::round (tailSec * sr));
     const int totalSamples = patternSamples + tailSamples;
 
-    // Prepare HighQuality pre-rendered slice bank copy so offline export uses studio-grade pitch/time stretch
+    // Prepare continuous warpedMasterAudio (and per-slice overrides) matching real-time MPC play-through!
     SliceBank renderBank = slices;
     PitchShiftProcessor pitchProc;
+    TimeStretchProcessor masterStretch;
     const StretchQuality qual = options.highQualityStretch ? StretchQuality::HighQuality : StretchQuality::Realtime;
+
+    const bool needsGlobalWarp = (std::abs (options.globalPitchSemitones) > 0.01f)
+                              || (std::abs (options.globalTimeStretchRatio - 1.0) > 0.005);
+    if (needsGlobalWarp)
+    {
+        auto warped = std::make_shared<ProcessedSliceAudio>();
+        warped->buffer = masterStretch.process (sample.buffer, sample.sampleRate,
+                                                options.globalTimeStretchRatio,
+                                                static_cast<double> (options.globalPitchSemitones),
+                                                qual, options.preserveFormants, true);
+        warped->sampleRate = sample.sampleRate;
+        warped->pitchSemitones = options.globalPitchSemitones;
+        warped->timeStretchRatio = static_cast<float> (options.globalTimeStretchRatio);
+        warped->formantPreserved = options.preserveFormants;
+        renderBank.warpedMasterAudio = std::move (warped);
+    }
+    else
+    {
+        renderBank.warpedMasterAudio.reset();
+    }
+
     for (auto& sl : renderBank.slices)
     {
-        const double totalPitch = static_cast<double> (options.globalPitchSemitones) + static_cast<double> (sl.pitchSemitones);
-        const double totalStretch = options.globalTimeStretchRatio * static_cast<double> (sl.timeStretchRatio);
-        if (std::abs (totalPitch) > 0.01 || std::abs (totalStretch - 1.0) > 0.005)
+        const bool hasPerSliceOverride = (std::abs (sl.pitchSemitones) > 0.01f)
+                                      || (std::abs (sl.timeStretchRatio - 1.0f) > 0.005f);
+        if (hasPerSliceOverride)
         {
             sl.processedAudio = pitchProc.renderSlice (sample, sl,
                                                        options.globalPitchSemitones,
                                                        options.globalTimeStretchRatio,
                                                        qual, options.preserveFormants);
+        }
+        else
+        {
+            sl.processedAudio.reset();
         }
     }
 

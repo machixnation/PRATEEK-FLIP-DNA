@@ -22,9 +22,15 @@ MainProcessor::MainProcessor()
 
 MainProcessor::~MainProcessor()
 {
+    cancelPendingUpdate();
     if (activeJobCancel != nullptr)
         activeJobCancel->store (true, std::memory_order_relaxed);
     workerPool.removeAllJobs (true, 4000);
+}
+
+void MainProcessor::handleAsyncUpdate()
+{
+    triggerStretchPreRenderAsync();
 }
 
 void MainProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
@@ -140,10 +146,23 @@ void MainProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
         {
             if (pos->getBpm().hasValue() && *pos->getBpm() > 20.0)
             {
-                lastHostBpm = *pos->getBpm();
+                const double hostBpmVal = std::clamp (*pos->getBpm(), 40.0, 240.0);
+                lastHostBpm.store (hostBpmVal, std::memory_order_relaxed);
+                hostBpmReceived.store (true, std::memory_order_relaxed);
+
                 const auto syncMode = static_cast<TempoSyncMode> (static_cast<int> (apvts.getRawParameterValue (ParamIDs::tempoSyncMode)->load()));
-                if (syncMode == TempoSyncMode::HostSync && ! bpmOverrideActive.load (std::memory_order_relaxed))
-                    activeBpm = lastHostBpm;
+                if (syncMode == TempoSyncMode::HostSync)
+                {
+                    activeBpm = hostBpmVal;
+                    // Auto-warp sample in background whenever DAW tempo differs from last warped tempo!
+                    const double prevWarped = lastWarpedTargetBpm.load (std::memory_order_relaxed);
+                    if (sample != nullptr && std::abs (hostBpmVal - prevWarped) > 0.30)
+                    {
+                        lastWarpedTargetBpm.store (hostBpmVal, std::memory_order_relaxed);
+                        if (juce::MessageManager::getInstanceWithoutCreating() != nullptr)
+                            triggerAsyncUpdate();
+                    }
+                }
             }
             hostPlaying = pos->getIsPlaying();
             if (pos->getPpqPosition().hasValue())
@@ -594,6 +613,7 @@ void MainProcessor::applyAnalyzedSample (SampleSnapshotPtr analyzedSample, bool 
     reSliceCurrentSample();
     if (generateInitialFlip)
         triggerFlip (false);
+    triggerStretchPreRenderAsync();
 }
 
 juce::String MainProcessor::getLastError() const
@@ -615,7 +635,7 @@ void MainProcessor::clearBpmOverride()
     bumpUiVersion();
 }
 
-double MainProcessor::getEffectiveBpm() const noexcept
+double MainProcessor::getSampleBpm() const noexcept
 {
     if (bpmOverrideActive.load (std::memory_order_relaxed))
         return bpmOverrideValue.load (std::memory_order_relaxed);
@@ -624,7 +644,23 @@ double MainProcessor::getEffectiveBpm() const noexcept
         if (s->analysis.isValid && s->analysis.detectedBpm > 20.0)
             return s->analysis.detectedBpm;
     }
-    return lastHostBpm > 20.0 ? lastHostBpm : 90.0;
+    return 90.0;
+}
+
+double MainProcessor::getEffectiveBpm() const noexcept
+{
+    if (bpmOverrideActive.load (std::memory_order_relaxed))
+        return bpmOverrideValue.load (std::memory_order_relaxed);
+
+    const auto syncMode = static_cast<TempoSyncMode> (static_cast<int> (apvts.getRawParameterValue (ParamIDs::tempoSyncMode)->load()));
+    if (syncMode == TempoSyncMode::HostSync && hostBpmReceived.load (std::memory_order_relaxed))
+    {
+        const double h = lastHostBpm.load (std::memory_order_relaxed);
+        if (h > 20.0)
+            return h;
+    }
+
+    return getSampleBpm();
 }
 
 void MainProcessor::setKeyOverride (int rootPitchClass, MusicalMode mode)
@@ -679,15 +715,21 @@ void MainProcessor::reSliceCurrentSample()
     ChopConfig cfg;
     cfg.mode = static_cast<ChopMode> (static_cast<int> (apvts.getRawParameterValue (ParamIDs::chopMode)->load()));
     cfg.gridDivision = static_cast<GridDivision> (static_cast<int> (apvts.getRawParameterValue (ParamIDs::gridDivision)->load()));
-    cfg.bpm = getEffectiveBpm();
+    // Always slice on the source sample's real beats!
+    cfg.bpm = getSampleBpm();
     cfg.transientSensitivity = apvts.getRawParameterValue (ParamIDs::transientSens)->load();
     cfg.maxSlices = static_cast<int> (apvts.getRawParameterValue (ParamIDs::maxSlices)->load());
     cfg.snapToZeroCrossing = true;
 
-    auto newBank = sliceManager.generateSlices (*sample, cfg, bufferManager.nextSliceRevision(), prevSlices.get());
-    bufferManager.publishSlices (newBank);
-    if (selectedSliceIndex.load() >= newBank->size())
-        selectedSliceIndex.store (std::max (0, newBank->size() - 1), std::memory_order_relaxed);
+    auto generated = sliceManager.generateSlices (*sample, cfg, bufferManager.nextSliceRevision(), prevSlices.get());
+    auto mutableBank = std::make_shared<SliceBank> (*generated);
+    // Retain valid continuous warpedMasterAudio if same sample revision
+    if (prevSlices != nullptr && prevSlices->sampleRevisionId == sample->revisionId)
+        mutableBank->warpedMasterAudio = prevSlices->warpedMasterAudio;
+
+    bufferManager.publishSlices (mutableBank);
+    if (selectedSliceIndex.load() >= mutableBank->size())
+        selectedSliceIndex.store (std::max (0, mutableBank->size() - 1), std::memory_order_relaxed);
     bumpUiVersion();
 }
 
@@ -697,7 +739,9 @@ void MainProcessor::addManualSliceMarker (int samplePosition)
     const auto current = bufferManager.getSlicesSnapshot();
     if (sample == nullptr || current == nullptr)
         return;
-    auto updated = sliceManager.addMarker (*sample, *current, samplePosition, bufferManager.nextSliceRevision());
+    auto generated = sliceManager.addMarker (*sample, *current, samplePosition, bufferManager.nextSliceRevision());
+    auto updated = std::make_shared<SliceBank> (*generated);
+    updated->warpedMasterAudio = current->warpedMasterAudio;
     bufferManager.publishSlices (updated);
     bumpUiVersion();
 }
@@ -708,7 +752,9 @@ void MainProcessor::moveSliceMarker (int sliceIndex, int newStartSample)
     const auto current = bufferManager.getSlicesSnapshot();
     if (sample == nullptr || current == nullptr)
         return;
-    auto updated = sliceManager.moveMarker (*sample, *current, sliceIndex, newStartSample, bufferManager.nextSliceRevision());
+    auto generated = sliceManager.moveMarker (*sample, *current, sliceIndex, newStartSample, bufferManager.nextSliceRevision());
+    auto updated = std::make_shared<SliceBank> (*generated);
+    updated->warpedMasterAudio = current->warpedMasterAudio;
     bufferManager.publishSlices (updated);
     bumpUiVersion();
 }
@@ -719,7 +765,9 @@ void MainProcessor::deleteSliceMarker (int sliceIndex)
     const auto current = bufferManager.getSlicesSnapshot();
     if (sample == nullptr || current == nullptr)
         return;
-    auto updated = sliceManager.deleteMarker (*sample, *current, sliceIndex, bufferManager.nextSliceRevision());
+    auto generated = sliceManager.deleteMarker (*sample, *current, sliceIndex, bufferManager.nextSliceRevision());
+    auto updated = std::make_shared<SliceBank> (*generated);
+    updated->warpedMasterAudio = current->warpedMasterAudio;
     bufferManager.publishSlices (updated);
     if (selectedSliceIndex.load() >= updated->size())
         selectedSliceIndex.store (std::max (0, updated->size() - 1), std::memory_order_relaxed);
@@ -754,7 +802,10 @@ void MainProcessor::updateSlice (int sliceIndex, const Slice& updatedSlice, bool
 double MainProcessor::computeGlobalTimeStretchRatio (const SampleData& sample, double targetBpm) const
 {
     const auto syncMode = static_cast<TempoSyncMode> (static_cast<int> (apvts.getRawParameterValue (ParamIDs::tempoSyncMode)->load()));
-    const double origBpm = std::clamp (sample.analysis.detectedBpm > 20.0 ? sample.analysis.detectedBpm : 90.0, 40.0, 240.0);
+    const double rawOrig = bpmOverrideActive.load (std::memory_order_relaxed)
+                         ? bpmOverrideValue.load (std::memory_order_relaxed)
+                         : (sample.analysis.detectedBpm > 20.0 ? sample.analysis.detectedBpm : 90.0);
+    const double origBpm = std::clamp (rawOrig, 40.0, 240.0);
 
     switch (syncMode)
     {
@@ -763,7 +814,14 @@ double MainProcessor::computeGlobalTimeStretchRatio (const SampleData& sample, d
         case TempoSyncMode::DoubleTime:    return 0.5;
         case TempoSyncMode::HostSync:
         default:
-            return std::clamp (origBpm / std::clamp (targetBpm, 40.0, 240.0), 0.5, 2.0);
+        {
+            // Smart half/double octave tempo folding (just like Serato Sample / Ableton Live):
+            // e.g., a 72 BPM soul sample in a 140 BPM Trap DAW folds to 144 -> 140 BPM (1.028x, NOT 0.51x!)
+            double ratio = origBpm / std::clamp (targetBpm, 40.0, 240.0);
+            while (ratio < 0.707) ratio *= 2.0;
+            while (ratio > 1.414) ratio *= 0.5;
+            return std::clamp (ratio, 0.5, 2.0);
+        }
     }
 }
 
@@ -785,34 +843,77 @@ void MainProcessor::triggerStretchPreRenderAsync()
     if (sample == nullptr || slices == nullptr || slices->empty())
         return;
 
+    const double targetBpm = getEffectiveBpm();
     const double globalPitch = computeEffectiveGlobalPitch (*sample);
-    const double globalStretch = computeGlobalTimeStretchRatio (*sample, getEffectiveBpm());
+    const double globalStretch = computeGlobalTimeStretchRatio (*sample, targetBpm);
     const auto qual = static_cast<StretchQuality> (static_cast<int> (apvts.getRawParameterValue (ParamIDs::stretchQuality)->load()));
     const bool formants = apvts.getRawParameterValue (ParamIDs::formantPreserve)->load() > 0.5f;
     const uint64_t expectedSliceRev = slices->revisionId;
 
-    workerPool.addJob ([this, sample, slices, globalPitch, globalStretch, qual, formants, expectedSliceRev]()
+    const bool needsGlobalWarp = (std::abs (globalPitch) > 0.01) || (std::abs (globalStretch - 1.0) > 0.005);
+    bool anySliceOverride = false;
+    for (const auto& sl : slices->slices)
+    {
+        if (std::abs (sl.pitchSemitones) > 0.01f || std::abs (sl.timeStretchRatio - 1.0f) > 0.005f || sl.processedAudio != nullptr)
+        {
+            anySliceOverride = true;
+            break;
+        }
+    }
+
+    // Early out if nothing needs warping and no stale warped buffer needs clearing
+    if (! needsGlobalWarp && ! anySliceOverride && slices->warpedMasterAudio == nullptr)
+        return;
+
+    lastWarpedTargetBpm.store (targetBpm, std::memory_order_relaxed);
+
+    workerPool.addJob ([this, sample, slices, globalPitch, globalStretch, qual, formants, expectedSliceRev, needsGlobalWarp]()
     {
         auto renderedBank = std::make_shared<SliceBank> (*slices);
-        bool anyRendered = false;
+        bool changed = false;
+
+        // Render ONE continuous phase-coherent warpedMasterAudio for the whole sample (up to 45s safety cap)
+        // so MPC play-through flows seamlessly across every chop at exact DAW BPM & key!
+        const bool canWarpWholeSample = needsGlobalWarp && sample->getDurationSeconds() <= 45.0;
+        if (canWarpWholeSample)
+        {
+            auto warped = std::make_shared<ProcessedSliceAudio>();
+            warped->buffer = masterStretchProcessor.process (sample->buffer, sample->sampleRate,
+                                                             globalStretch, globalPitch,
+                                                             qual, formants, true);
+            warped->sampleRate = sample->sampleRate;
+            warped->pitchSemitones = static_cast<float> (globalPitch);
+            warped->timeStretchRatio = static_cast<float> (globalStretch);
+            warped->formantPreserved = formants;
+            renderedBank->warpedMasterAudio = std::move (warped);
+            changed = true;
+        }
+        else if (renderedBank->warpedMasterAudio != nullptr)
+        {
+            renderedBank->warpedMasterAudio.reset();
+            changed = true;
+        }
+
+        // Only render per-slice processedAudio for slices with custom per-slice pitch/stretch overrides
+        // (or if sample exceeded the 45s whole-sample cap)
         for (auto& sl : renderedBank->slices)
         {
-            const double totalPitch = globalPitch + static_cast<double> (sl.pitchSemitones);
-            const double totalStretch = globalStretch * static_cast<double> (sl.timeStretchRatio);
-            if (std::abs (totalPitch) > 0.01 || std::abs (totalStretch - 1.0) > 0.005)
+            const bool hasPerSlice = (std::abs (sl.pitchSemitones) > 0.01f) || (std::abs (sl.timeStretchRatio - 1.0f) > 0.005f);
+            if (hasPerSlice || (needsGlobalWarp && ! canWarpWholeSample))
             {
                 sl.processedAudio = pitchShiftProcessor.renderSlice (*sample, sl, globalPitch, globalStretch, qual, formants);
-                anyRendered = true;
+                changed = true;
             }
-            else
+            else if (sl.processedAudio != nullptr)
             {
                 sl.processedAudio.reset();
+                changed = true;
             }
         }
 
         // Only publish if slice bank wasn't superseded while rendering
         const auto latest = bufferManager.getSlicesSnapshot();
-        if (anyRendered && latest != nullptr && latest->revisionId == expectedSliceRev)
+        if (changed && latest != nullptr && latest->revisionId == expectedSliceRev)
         {
             renderedBank->revisionId = bufferManager.nextSliceRevision();
             bufferManager.publishSlices (renderedBank);
